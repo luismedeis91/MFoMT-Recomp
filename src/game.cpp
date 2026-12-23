@@ -27,7 +27,7 @@ template <class T> T load(std::uint32_t a) {
 template <class T> void store(std::uint32_t a, T v) {
     if (auto* p = at(a)) std::memcpy(p, &v, sizeof v);
 }
-// {largura, altura} dos 72 mapas, na ordem da tabela da ROM em kMapData.
+// {width, height} of the 72 maps, in the order of the ROM table at kMapData.
 constexpr std::uint8_t kMapSize[kMapCount][2] = {
     {128,88},{128,88},{60,56},{60,56},{176,88},{176,88},{173,64},{173,64},{64,80},{64,80},{64,48},{64,48},
     {128,64},{128,64},{150,100},{150,100},{60,60},{60,60},{30,28},{30,28},{30,28},{30,28},{46,42},{46,42},

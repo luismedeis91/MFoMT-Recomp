@@ -9,22 +9,22 @@
 #include "game.h"
 #include "hd_gpu_renderer.h"
 
-// Modo HD-2D. O jogo separa chão (BG3), objetos em pé (BG2) e copas e telhados (BG1):
-// daí sai a altura de cada pixel do mapa, sem arte nova.
+// HD-2D mode. The game keeps ground (BG3), standing objects (BG2) and canopies and roofs
+// (BG1) apart, which gives the height of every map pixel without new art.
 namespace mfomt::hd2d {
 namespace {
-constexpr int kTallest = 112, kReach = 24, kOverhang = 28, kLowest = 6, kWindowArea = 1400;
+constexpr int kTallest = 136, kOverhang = 64, kLowest = 6, kWindowArea = 1400, kSettleStep = 15;
 constexpr unsigned kFirstInterior = 18;
 
 struct Flat { unsigned map; int x0, y0, x1, y1; };
-// Desenhos deitados que o jogo guarda na camada de objetos (pixels do mapa).
+// Flat drawings that the game keeps in the object layer (map pixels).
 constexpr Flat kFlats[] = {
-    {0, 240, 636, 288, 704},                                   // ponte
-    {0, 0, 368, 128, 704}, {0, 104, 640, 1024, 704},           // margem do rio
-    {0, 200, 296, 256, 360},                                   // borda do lago
-    {4, 136, 112, 168, 168}, {4, 880, 296, 1184, 464},         // canteiros
+    {0, 240, 636, 288, 704},                                   // bridge
+    {0, 0, 368, 128, 704}, {0, 104, 640, 1024, 704},           // river bank
+    {0, 200, 296, 256, 360},                                   // pond rim
+    {4, 136, 112, 168, 168}, {4, 880, 296, 1184, 464},         // flower beds
 };
-constexpr Flat kRaised[] = {{0, 72, 448, 112, 512}, {0, 96, 312, 152, 376}};  // moinho e árvore na margem
+constexpr Flat kRaised[] = {{0, 72, 448, 112, 512}, {0, 96, 312, 152, 376}};  // mill and tree on the bank
 
 int mode = 0;
 std::vector<std::uint8_t> heights;
@@ -39,12 +39,7 @@ bool inside(const Flat* list, std::size_t n, unsigned map, int x, int y) {
     return false;
 }
 
-struct Box {
-    int x0 = 1 << 20, y0 = 1 << 20, x1 = 0, y1 = 0;
-    void add(int x, int y) { x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x + 8); y1 = std::max(y1, y + 8); }
-};
-
-// Janela e parede furadas deixam ver a camada de baixo, mas pertencem à casa.
+// Windows and walls with holes show the layer below but belong to the house.
 void fill_windows(std::vector<std::uint8_t>& mask, int w, int h) {
     std::vector<int> open;
     for (int start = 0; start < w * h; ++start) {
@@ -65,23 +60,24 @@ void fill_windows(std::vector<std::uint8_t>& mask, int w, int h) {
     for (auto& m : mask) m &= 1;
 }
 
-// Cada coluna de pixels em pé se apoia na linha mais baixa do vizinho que toca nela:
-// a copa herda o pé do tronco. Colunas altas demais são cercas vistas de cima.
-void rebuild(Box box) {
-    const int x0 = std::max(0, box.x0 - 64), x1 = std::min(map_w, box.x1 + 64);
-    const int y0 = std::max(0, box.y0 - 128), y1 = std::min(map_h, box.y1 + 128);
-    const int w = x1 - x0, h = y1 - y0, columns = map_w / 8;
-    if (w <= 0 || h <= 0) return;
+// Each standing pixel column rests on the lowest line of the neighbor that touches it:
+// a canopy inherits the foot of its trunk. Columns too tall are fences seen from above.
+void rebuild() {
+    const int w = map_w, h = map_h, columns = map_w / 8;
     std::vector<std::uint8_t> mask(std::size_t(w) * h);
     for (int layer = 0; layer < 2; ++layer)
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
-                const auto e = tiles[layer][(y + y0) / 8 * columns + (x + x0) / 8];
-                const int px = (x + x0) & 7, py = (y + y0) & 7;
+                const auto e = tiles[layer][y / 8 * columns + x / 8];
+                const int px = x & 7, py = y & 7;
                 const int bit = (e & 2048 ? 7 - py : py) * 8 + (e & 1024 ? 7 - px : px);
                 mask[y * w + x] |= solid[layer][e & 1023] >> bit & 1;
             }
     fill_windows(mask, w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (inside(kFlats, std::size(kFlats), map_id & ~1u, x, y) &&
+                !inside(kRaised, std::size(kRaised), map_id & ~1u, x, y)) mask[y * w + x] = 0;
     struct Run { int top, bottom, foot; };
     std::vector<Run> runs;
     std::vector<int> first(w + 1);
@@ -96,41 +92,36 @@ void rebuild(Box box) {
     }
     first[w] = int(runs.size());
     const auto usable = [](const Run& r) { return r.bottom - r.top <= kTallest; };
-    std::vector<int> next(runs.size());
-    for (int step = 0; step < kReach; ++step) {
-        for (std::size_t i = 0; i < runs.size(); ++i) next[i] = runs[i].foot;
-        for (int x = 0; x + 1 < w; ++x)
-            for (int a = first[x], b = first[x + 1]; a < first[x + 1] && b < first[x + 2 > w ? w : x + 2];) {
-                auto &l = runs[a], &r = runs[b];
-                if (l.top < r.bottom && r.top < l.bottom && usable(l) && usable(r)) {
-                    if (r.foot - l.top <= kTallest && r.foot - l.bottom <= kOverhang) next[a] = std::max(next[a], r.foot);
-                    if (l.foot - r.top <= kTallest && l.foot - r.bottom <= kOverhang) next[b] = std::max(next[b], l.foot);
-                }
-                l.bottom < r.bottom ? ++a : ++b;
+    bool moved = true;
+    const auto settle = [&](int x) {
+        for (int a = first[x], b = first[x + 1]; a < first[x + 1] && b < first[x + 2];) {
+            auto &l = runs[a], &r = runs[b];
+            if (l.top < r.bottom && r.top < l.bottom && usable(l) && usable(r) && l.foot != r.foot) {
+                auto &low = l.foot > r.foot ? l : r, &high = l.foot > r.foot ? r : l;
+                if (low.foot - high.top <= kTallest && low.foot - high.bottom <= kOverhang) high.foot = low.foot, moved = true;
             }
-        for (std::size_t i = 0; i < runs.size(); ++i) runs[i].foot = next[i];
+            l.bottom < r.bottom ? ++a : ++b;
+        }
+    };
+    while (moved) {
+        moved = false;
+        for (int x = 0; x + 1 < w; ++x) settle(x);
+        for (int x = w - 2; x >= 0; --x) settle(x);
     }
-    const int left = x0 ? 64 : 0, right = x1 < map_w ? 64 : 0, top = y0 ? 64 : 0, bottom = y1 < map_h ? 64 : 0;
-    for (int x = left; x < w - right; ++x) {
-        for (int y = top; y < h - bottom; ++y) heights[(y + y0) * map_w + x + x0] = 0;
+    std::fill(heights.begin(), heights.end(), 0);
+    for (int x = 0; x < w; ++x)
         for (int i = first[x]; i < first[x + 1]; ++i) {
             const auto& r = runs[i];
             if (!usable(r) || r.foot - r.top <= kLowest) continue;
-            for (int y = std::max(r.top, top); y < std::min(r.bottom, h - bottom); ++y) {
-                const int mx = x + x0, my = y + y0;
-                if (inside(kFlats, std::size(kFlats), map_id & ~1u, mx, my) &&
-                    !inside(kRaised, std::size(kRaised), map_id & ~1u, mx, my)) continue;
-                heights[my * map_w + mx] = std::uint8_t(r.foot - y);
-            }
+            for (int y = r.top; y < r.bottom; ++y) heights[y * w + x] = std::uint8_t(r.foot - y);
         }
-    }
     ++version;
 }
 
 bool update(const World& w, const std::uint8_t* vram, const std::uint8_t* io) {
-    // Os gráficos chegam alguns quadros depois do mapa. Passado isso, só mudam por animação.
+    // Graphics arrive a few frames after the map. Later they only change by animation.
     static int settling = 0;
-    Box changed;
+    static bool changed = false;
     const std::size_t count = std::size_t(w.width) * w.height;
     if (map_id != w.data_id || heights.empty()) {
         map_id = w.data_id;
@@ -162,34 +153,36 @@ bool update(const World& w, const std::uint8_t* vram, const std::uint8_t* io) {
         for (std::size_t i = 0; i < count; ++i) {
             const auto a = tiles[layer][i], b = now[i];
             if (a != b || (settling && solid[layer][a & 1023] != fresh[b & 1023]))
-                changed.add(int(i) % w.width * 8, int(i) / w.width * 8);
+                changed = true;
         }
         tiles[layer] = now;
         std::memcpy(solid[layer], fresh, sizeof fresh);
     }
     if (settling) --settling;
-    if (changed.x1) {
+    if (changed && settling % kSettleStep == 0) {
         static const bool trace = std::getenv("MFOMT_HD2D_LOG");
         const auto t = std::chrono::steady_clock::now();
-        rebuild(changed);
-        if (trace) std::fprintf(stderr, "[hd2d] altura %d,%d-%d,%d em %.2f ms\n", changed.x0, changed.y0, changed.x1, changed.y1,
+        rebuild();
+        changed = false;
+        if (trace) std::fprintf(stderr, "[hd2d] heights in %.2f ms\n",
                                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
     }
     return true;
 }
 
 struct Hour { float at, sun[3], sky[3], length, strength; };
+// The game palette already follows the clock. In the sun, sun + sky stays near 1, so colors match the original.
 constexpr Hour kDay[] = {
-    {0, {.20f, .26f, .48f}, {.54f, .60f, .84f}, .8f, .30f},
-    {5, {.24f, .28f, .46f}, {.54f, .60f, .82f}, .9f, .30f},
-    {6.5f, {.78f, .56f, .36f}, {.38f, .41f, .54f}, 1.5f, .80f},
-    {9, {.66f, .58f, .44f}, {.36f, .41f, .50f}, .9f, .82f},
-    {12, {.60f, .56f, .47f}, {.36f, .40f, .46f}, .55f, .80f},
-    {15, {.66f, .57f, .42f}, {.36f, .39f, .47f}, .9f, .82f},
-    {17.5f, {.84f, .50f, .26f}, {.38f, .36f, .50f}, 1.6f, .80f},
-    {19, {.44f, .34f, .44f}, {.48f, .48f, .70f}, 1.2f, .45f},
-    {20.5f, {.20f, .26f, .48f}, {.54f, .60f, .84f}, .8f, .30f},
-    {24, {.20f, .26f, .48f}, {.54f, .60f, .84f}, .8f, .30f}};
+    {0, {.34f, .36f, .42f}, {.60f, .62f, .70f}, .8f, .50f},
+    {5, {.34f, .36f, .42f}, {.60f, .62f, .70f}, .9f, .50f},
+    {6.5f, {.68f, .59f, .46f}, {.36f, .42f, .54f}, 1.5f, .85f},
+    {9, {.64f, .59f, .50f}, {.38f, .43f, .51f}, .9f, .85f},
+    {12, {.62f, .59f, .53f}, {.39f, .43f, .49f}, .55f, .85f},
+    {15, {.64f, .59f, .50f}, {.38f, .43f, .51f}, .9f, .85f},
+    {17.5f, {.72f, .58f, .42f}, {.36f, .42f, .54f}, 1.6f, .85f},
+    {19, {.50f, .44f, .46f}, {.50f, .54f, .62f}, 1.2f, .65f},
+    {20.5f, {.34f, .36f, .42f}, {.60f, .62f, .70f}, .8f, .50f},
+    {24, {.34f, .36f, .42f}, {.60f, .62f, .70f}, .8f, .50f}};
 
 void light(float hour, bool interior, gbarecomp::NativeDiorama& out) {
     if (interior) hour = 12;
@@ -210,20 +203,20 @@ void light(float hour, bool interior, gbarecomp::NativeDiorama& out) {
     if (interior) {
         out.sun[0] = -0.35f;
         out.sun[2] = 0.38f;
-        const float lamp[3] = {.52f, .43f, .31f}, room[3] = {.40f, .39f, .41f};
+        const float lamp[3] = {.57f, .54f, .47f}, room[3] = {.46f, .47f, .49f};
         std::copy(lamp, lamp + 3, out.sun_color);
         std::copy(room, room + 3, out.ambient);
     }
 }
 
-// Câmera inclinada: aproxima só o bastante pra borda do quadro nunca aparecer.
+// Tilted camera: moves in just enough to never show the edge of the frame.
 void tilt(gbarecomp::NativeDiorama& out) {
     constexpr float pitch = 0.98f, distance = 430.f, h = 160.f;
     const float s = std::sin(pitch), c = std::cos(pitch);
-    const auto row = [&](float up) { return -up / (s - up * c / distance); };  // a partir do centro
+    const auto row = [&](float up) { return -up / (s - up * c / distance); };  // from the center
     float scale = 1.f, shift = 0.f;
     for (; scale < 2.f; scale += 0.005f) {
-        shift = 0.f;  // divide a folga entre topo e base
+        shift = 0.f;  // split the slack between top and bottom
         for (int i = 0; i < 24; ++i) shift += (row((-h / 2 + shift) / scale) + row((h / 2 + shift) / scale)) * 0.5f;
         const float top = row((h / 2 + shift) / scale);
         if (top >= -h / 2 && (1.f - c * top / distance) / scale <= 1.f) break;
@@ -240,7 +233,7 @@ bool scene(const std::uint8_t* vram, const std::uint8_t* io, gbarecomp::NativeDi
     const auto& w = shown.world;
     if (!w || !update(w, vram, io)) return false;
     const bool interior = w.data_id >= kFirstInterior;
-    out->tilted = mode == 2 && !interior;  // cômodo é pequeno: inclinar cortaria as paredes
+    out->tilted = mode == 2 && !interior;  // rooms are small: tilting would cut the walls
     out->sprite_first = shown.first_sprite;
     out->sprite_last = shown.last_sprite;
     out->map_x = shown.camera_x - shown.left;
@@ -249,9 +242,8 @@ bool scene(const std::uint8_t* vram, const std::uint8_t* io, gbarecomp::NativeDi
     out->map_h = map_h;
     out->heights = heights.data();
     out->heights_version = version;
-    static const char* fixed = std::getenv("MFOMT_HORA");
-    light(fixed ? std::clamp(float(std::atof(fixed)), 0.f, 24.f) : hour(w), interior, *out);
-    const float lens[4] = {88.f, interior ? .45f : .85f, interior ? .10f : .28f, .30f};
+    light(hour(w), interior, *out);
+    const float lens[4] = {88.f, interior ? .35f : .70f, interior ? .05f : .10f, .16f};
     std::copy(lens, lens + 4, out->lens);
     if (out->tilted) tilt(*out);
     return true;

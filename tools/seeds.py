@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Gera symbols/seeds.toml: entradas Thumb que a ROM referencia por ponteiro ou por BL,
-mais os retornos de `mov lr, pc; bx rN`.
+"""Generate symbols/seeds.toml: Thumb entries that the ROM references by pointer or BL,
+plus the return points of `mov lr, pc; bx rN`.
 
-Alvos: alinhados em 4 e precedidos por fim de funcao. Por BL, exige PUSH {..., lr};
-por ponteiro, aceita tambem metodo folha, que termina em `bx lr` sem PUSH.
+Targets are 4-aligned and preceded by the end of a function. A BL target must start with
+PUSH {..., lr}. A pointer target may also be a leaf method, ending in `bx lr` without PUSH.
 """
 import struct, sys
 from pathlib import Path
@@ -64,7 +64,7 @@ for o in range(START, END, 2):
 returns = {BASE + o + 4 for o in range(START, END, 2)
            if half(o) == 0x46FE and half(o + 2) & 0xFF87 == 0x4700}
 seeds = sorted(pointers | calls)
-print(f'ponteiros={len(pointers)} bl={len(calls)} retornos={len(returns)}', file=sys.stderr)
+print(f'pointers={len(pointers)} bl={len(calls)} returns={len(returns)}', file=sys.stderr)
 out = ROOT / 'symbols/seeds.toml'
 out.write_text(''.join(f'[[extra_func]]\naddr = 0x{a:08X}\nmode = "thumb"\n\n' for a in seeds)
                + ''.join(f'[[extra_func]]\naddr = 0x{a:08X}\nmode = "thumb"\nresume = true\n\n' for a in sorted(returns - set(seeds))))

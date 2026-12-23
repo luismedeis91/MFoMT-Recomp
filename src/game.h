@@ -15,11 +15,11 @@ void w16(std::uint32_t a, std::uint16_t v);
 void w32(std::uint32_t a, std::uint32_t v);
 
 struct World {
-    std::uint32_t object = 0;  // 0 = fora do mapa (título, menus, transições)
+    std::uint32_t object = 0;  // 0 = outside a map (title, menus, transitions)
     std::uint32_t map = 0, save = 0;
     unsigned map_id = 0, data_id = 0;
     int camera_x = 0, camera_y = 0;
-    int width = 0, height = 0;  // em tiles
+    int width = 0, height = 0;  // in tiles
     explicit operator bool() const { return object != 0; }
 };
 World world();
@@ -54,7 +54,7 @@ void configure(gbarecomp::RunOptions& opts);
 void rumble();
 std::string base_dir();
 struct Device {
-    int id = -1;  // instância SDL do controle em uso; -1 = teclado
+    int id = -1;  // SDL instance of the active pad; -1 = keyboard
     std::uint32_t since = 0;
     bool lost = false;
 };

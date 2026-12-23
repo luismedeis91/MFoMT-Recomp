@@ -1,9 +1,14 @@
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <utility>
 
 #include "game.h"
+#include "gba_bus.h"
 #include "mod_function_hooks.h"
 #include "mod_runtime.h"
+#include "runtime_bus_bridge.h"
 
 namespace mfomt::gameplay {
 namespace {
@@ -40,8 +45,29 @@ void run_clock(std::uint32_t world) {
     }
 }
 
+// Only for tests/: the event script of the farm's north exit pushes "7, 104, 496"
+// and changes the map. This makes it lead to MFOMT_WARP="map,x,y".
+void redirect_exit() {
+    unsigned map, x, y;
+    const char* to = std::getenv("MFOMT_WARP");
+    if (!to || std::sscanf(to, "%u,%u,%u", &map, &x, &y) != 3) return;
+    // Each slot is 7 bytes: push a byte, a byte and a 16-bit number.
+    // Only one coordinate can be above 255.
+    constexpr std::uint8_t kByte = 0x23, kHalf = 0x22;
+    const auto lo = [](unsigned v) { return std::uint8_t(v); };
+    const auto hi = [](unsigned v) { return std::uint8_t(v >> 8); };
+    auto* rom = const_cast<std::uint8_t*>(gbarecomp::active_bus()->rom_ptr());
+    for (const auto& [at, first] : {std::pair{0x72A537, map}, std::pair{0x72A543, 0u}}) {
+        const std::uint8_t tall[] = {kByte, lo(first), kByte, lo(x), kHalf, lo(y), hi(y)};
+        const std::uint8_t wide[] = {kByte, lo(first), kHalf, lo(x), hi(x), kByte, lo(y)};
+        std::memcpy(rom + at, x > 255 ? wide : tall, sizeof tall);
+    }
+}
+
 int update_world(std::uint32_t, int, ArmCpuState* cpu) {
     const auto world = cpu->R[0];
+    static const bool once = (redirect_exit(), true);
+    (void)once;
     if (clock_percent != 100) run_clock(world);
     const auto money = r32(world + 0x1038) + kMoney;
     if (money_floor && r32(money) < money_floor) w32(money, money_floor);

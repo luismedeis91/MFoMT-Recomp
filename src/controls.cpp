@@ -110,7 +110,7 @@ void use(int id, bool lost = false) {
     if (id != active.id || lost) active = {id, SDL_GetTicks() | 1, lost};
 }
 
-// Controle sem mapeamento conhecido entra com o layout genérico mais comum.
+// Pads without a known mapping get the most common generic layout.
 void adopt(int device) {
     if (!SDL_IsGameController(device)) {
         char guid[40];
@@ -190,8 +190,8 @@ bool hands_free(const World& w) {
     }
 }
 
-// Acorde do próprio jogo: L segurado, depois B (ferramenta) ou A (item).
-// Com comida na mão, L+B come a comida, então a troca de ferramenta espera.
+// The game's own chord: hold L, then B (tool) or A (item).
+// L+B eats food held in hand, so the tool swap waits.
 void cycle(const World& w, bool tool) {
     if (!taps.idle() || (tool && !hands_free(w))) return;
     taps.set_held(kGbaKeyL);
@@ -262,7 +262,7 @@ std::uint16_t frame(const TouchFrameInfo* info) {
     static bool centered = true;
     std::uint16_t right = 0;
     for (auto& [id, pad] : pads) {
-        // O principal já é lido pelo motor, com o mapeamento do launcher.
+        // The engine already reads the main pad, with the launcher mapping.
         if (id != gbarecomp_primary_controller) {
             if (gbarecomp_primary_controller >= 0 && !value(kAllPads)) continue;
             keys |= pad_keys(pad);

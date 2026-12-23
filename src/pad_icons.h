@@ -1,5 +1,5 @@
-// Desenho vetorial de controles e botões, usado no launcher e dentro do jogo.
-// Canvas: rect, circle, ring, line, text(x central, y central, tamanho, cor, texto).
+// Vector drawing of pads and buttons, used in the launcher and in game.
+// Canvas: rect, circle, ring, line, text(center x, center y, size, color, text).
 #pragma once
 #include <SDL.h>
 
@@ -35,7 +35,7 @@ inline Family family_of(SDL_GameController* pad) {
 
 inline bool is_sony(Family f) { return f == Family::Ps3 || f == Family::Ps4 || f == Family::Ps5; }
 inline bool is_nintendo(Family f) { return f == Family::Switch || f == Family::JoyCon; }
-// Com a opção de rótulos desligada (o launcher desliga), o "a" do SDL é o botão de baixo, impresso B na Nintendo.
+// With the label hint off (the launcher turns it off), SDL "a" is the bottom button, printed B on Nintendo pads.
 inline bool by_label() { return SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE); }
 
 constexpr Color kInk{24, 26, 34}, kPaper{244, 244, 238}, kLit{255, 208, 64};
@@ -69,7 +69,7 @@ void face(Canvas& c, Family f, int which, float x, float y, float r, bool lit) {
         return;
     }
     if (f == Family::Generic) {
-        // Sem marca conhecida, a posição é o que vale: baixo, direita, esquerda, cima.
+        // Unknown brand: go by position: bottom, right, left, top.
         static constexpr float dx[4] = {0, 1, -1, 0}, dy[4] = {1, 0, 0, -1};
         for (int i = 0; i < 4; ++i)
             c.circle(x + dx[i] * r * 0.5f, y + dy[i] * r * 0.5f, r * 0.22f,
@@ -105,7 +105,7 @@ inline std::string caption(Family f, const std::string& s) {
     return s;
 }
 
-// Largura do ícone de altura h. `source` usa os nomes do SDL ("a", "dpup", "leftx-").
+// Icon width for height h. `source` uses SDL names ("a", "dpup", "leftx-").
 template <class Canvas>
 float button_width(Canvas& c, Family f, const std::string& s, float h) {
     if (f != Family::Keyboard) {
@@ -158,7 +158,7 @@ void button(Canvas& c, Family f, const std::string& s, float x, float y, float h
     c.text(x + w / 2, y + h * (key ? 0.45f : 0.5f), h * 0.62f, key ? kInk : kPaper, caption(f, s).c_str());
 }
 
-// Retrato do aparelho numa caixa de proporção 120x80. Com `live`, os botões apertados acendem.
+// Picture of the device in a 120x80 box. With `live`, pressed buttons light up.
 template <class Canvas>
 void device(Canvas& c, Family f, float ox, float oy, float s, SDL_GameController* live) {
     const auto X = [&](float v) { return ox + v * s; };
@@ -176,7 +176,7 @@ void device(Canvas& c, Family f, float ox, float oy, float s, SDL_GameController
     const int cross = down(11) | down(12) << 1 | down(13) << 2 | down(14) << 3;
     const auto faces = [&](float x, float y, float d, float r) {
         static constexpr float px[4] = {0, 1, -1, 0}, py[4] = {1, 0, 0, -1};
-        // Na Nintendo o A fica à direita e o X em cima.
+        // On Nintendo pads A is on the right and X on top.
         static constexpr int nintendo[4] = {1, 0, 3, 2};
         for (int i = 0; i < 4; ++i) {
             const int b = is_nintendo(f) && by_label() ? nintendo[i] : i;

@@ -11,12 +11,12 @@
 #include "game.h"
 #include "hd_gpu_renderer.h"
 
-// Reconhece na memória de vídeo os retratos da ROM e entrega a versão HD de
-// graficos/retratos.hd. Qualquer diferença nos tiles ou na paleta mantém o original.
+// Recognizes the ROM portraits in video memory and swaps in the HD version from
+// graficos/retratos.hd. Any difference in tiles or palette keeps the original.
 namespace mfomt::portraits {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
-constexpr int kScale = 4;  // o bit 0x1000 (mosaico) vem sempre ligado no jogo
+constexpr int kScale = 4;  // the game always sets bit 0x1000 (mosaic)
 constexpr std::uint8_t kSizes[12][2] = {{8, 8}, {16, 16}, {32, 32}, {64, 64}, {16, 8}, {32, 8},
                                         {32, 16}, {64, 32}, {8, 16}, {8, 32}, {16, 32}, {32, 64}};
 

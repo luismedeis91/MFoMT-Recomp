@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Uso: build.py {recompiler|linux|windows|all} [--rom ARQ] [--jobs N] [--profile quick|review|release]"""
+"""Usage: build.py {recompiler|linux|windows|all} [--rom FILE] [--jobs N] [--profile quick|review|release]"""
 import argparse, hashlib, os, shutil, subprocess, sys, tarfile
 from pathlib import Path
 
@@ -31,7 +31,7 @@ def fetch(spec):
         TOOLS.mkdir(parents=True, exist_ok=True)
         run('curl', '-fL', '--retry', 5, '-C', '-', '-o', archive, url)
         if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-            sys.exit(f'SHA-256 errado: {archive}')
+            sys.exit(f'Wrong SHA-256: {archive}')
         partial = out.with_name(out.name + '.tmp')
         with tarfile.open(archive) as t:
             t.extractall(partial, filter='data')
@@ -88,7 +88,7 @@ def game(a, target):
 def check_dlls(exe):
     objdump = shutil.which('objdump')
     if objdump and 'SDL2.dll' in subprocess.run([objdump, '-p', exe], capture_output=True, text=True).stdout:
-        sys.exit(f'{exe} depende de SDL2.dll, que não vai no pacote')
+        sys.exit(f'{exe} depends on SDL2.dll, which is not packaged')
 
 
 def package(a, target):
@@ -128,7 +128,7 @@ p.add_argument('--jobs', type=int, default=2)
 p.add_argument('--profile', choices=('quick', 'review', 'release'), default='quick')
 a = p.parse_args()
 if not a.rom.is_file() or hashlib.sha1(a.rom.read_bytes()).hexdigest() != SHA1:
-    sys.exit(f'ROM ausente ou diferente da US original: {a.rom}')
+    sys.exit(f'ROM missing or different from the original US one: {a.rom}')
 (BUILD / 'tmp').mkdir(parents=True, exist_ok=True)
 os.environ['TMPDIR'] = str(BUILD / 'tmp')
 patch_engine()

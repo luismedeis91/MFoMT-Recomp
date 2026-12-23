@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Edita os gráficos do jogo em PNG.
+"""Edit the game's graphics as PNG.
 
-  gfx.py exportar [pasta]            tira sprites e mapas da ROM
-  gfx.py montar [pasta] [saida.ips]  junta só o que mudou num patch .ips; ponha ele
-                                     na pasta graficos/ ao lado do executável
+  gfx.py exportar [folder]             extract sprites and maps from the ROM
+  gfx.py montar [folder] [output.ips]  pack only what changed into an .ips patch; put it
+                                       in the graficos/ folder next to the executable
 
-Em sprites/ cada PNG é um quadro. Em mapas/ há a folha de tiles e uma prévia
-(a prévia não volta pro jogo). Mantenha o tamanho das imagens. As cores saem da
-paleta de cada PNG: cor nova vira a mais próxima. Pra mudar as cores em si, edite
-os .pal (formato JASC, abre em qualquer editor de pixel art).
+Each PNG in sprites/ is one frame. mapas/ holds the tile sheet and a preview
+(the preview does not go back into the game). Keep the image sizes. Colors come from
+the palette of each PNG: a new color becomes the closest one. To change the colors
+themselves, edit the .pal files (JASC format, opens in any pixel art editor).
 """
 import argparse
 import hashlib
@@ -30,7 +30,7 @@ SHAPES = (((8, 8), (16, 16), (32, 32), (64, 64)), ((16, 8), (32, 8), (32, 16), (
           ((8, 16), (8, 32), (16, 32), (32, 64)))
 
 
-PAL_BASE = 1  # o banco 0 é da interface
+PAL_BASE = 1  # bank 0 belongs to the interface
 
 
 def u16(d, o): return d[o] | d[o + 1] << 8
@@ -46,7 +46,7 @@ def write_pal(path, colors):
 def read_pal(path, count):
     rows = [tuple(map(int, l.split()[:3])) for l in path.read_text().split('\n')[3:] if l.strip()]
     if len(rows) != count:
-        sys.exit(f'{path}: precisa ter {count} cores')
+        sys.exit(f'{path}: needs {count} colors')
     return [bgr(r) for r in rows]
 
 
@@ -80,7 +80,7 @@ def archives(d):
 
 
 def sprite_pixels(d, a, index):
-    """Dono de cada pixel visível: {(x, y): (endereço, meio byte ou None, banco)}."""
+    """Owner of each visible pixel: {(x, y): (address, nibble or None, bank)}."""
     n, first, tile_n, tile0, pal_n, pal0, _, _ = struct.unpack_from('<8H', d, a['groups'][0] + 16 * index)
     out = {}
     for s in reversed(range(n)):
@@ -137,7 +137,7 @@ def unpack(d, pointer):
 
 
 def raw_stream(data):
-    """Fluxo sem compressão que a própria rotina do jogo aceita (modo 4 = bytes crus)."""
+    """Uncompressed stream that the game's own routine accepts (mode 4 = raw bytes)."""
     bits = '00000100' + ''.join(f'{b:08b}' for b in data)
     bits += '0' * (-len(bits) % 32)
     words = b''.join(struct.pack('<I', int(bits[i:i + 32], 2)) for i in range(0, len(bits), 32))
@@ -193,7 +193,7 @@ def export(d, out, only=None):
             if r:
                 r[0].save(folder / f'{i:04d}.png')
                 count += 1
-    print(count, 'quadros de sprite')
+    print(count, 'sprite frames')
     if only == 'sprites':
         return
     folder = out / 'mapas'
@@ -216,8 +216,8 @@ def export(d, out, only=None):
                     if v:
                         px[c % w * 8 + x, c // w * 8 + y] = rgb(palette_color(colors, e >> 12, v))
         im.save(folder / f'{i:02d}_previa.png')
-        print('mapa', i, end='\r')
-    print('pronto:', out, ' ' * 10)
+        print('map', i, end='\r')
+    print('done:', out, ' ' * 10)
 
 
 def build(d, src, target):
@@ -238,7 +238,7 @@ def build(d, src, target):
             old, pixels, x0, y0, pal0 = sprite_image(d, a, i)
             im = Image.open(path).convert('RGBA')
             if im.size != old.size:
-                sys.exit(f'{path}: o tamanho precisa ser {old.size[0]}x{old.size[1]}')
+                sys.exit(f'{path}: size must be {old.size[0]}x{old.size[1]}')
             if im.tobytes() == old.tobytes():
                 continue
             changed += 1
@@ -277,7 +277,7 @@ def build(d, src, target):
         tiles, colors, _, banks = map_parts(d, p, w, h)
         old, im = tile_sheet(tiles, colors, banks), Image.open(path).convert('RGBA')
         if im.size != old.size:
-            sys.exit(f'{path}: o tamanho precisa ser {old.size[0]}x{old.size[1]}')
+            sys.exit(f'{path}: size must be {old.size[0]}x{old.size[1]}')
         if im.tobytes() == old.tobytes():
             continue
         changed += 1
@@ -307,7 +307,7 @@ def build(d, src, target):
                 s -= 1
             out += s.to_bytes(3, 'big') + (o - s).to_bytes(2, 'big') + new[s:o]
     target.write_bytes(out + b'EOF')
-    print(changed, 'imagens ou paletas mudadas em', target, len(out), 'bytes')
+    print(changed, 'changed images or palettes in', target, len(out), 'bytes')
 
 
 if __name__ == '__main__':
@@ -320,5 +320,5 @@ if __name__ == '__main__':
     a = q.parse_args()
     rom = a.rom.read_bytes()
     if hashlib.sha1(rom).hexdigest() != SHA1:
-        sys.exit('ROM diferente da US original')
+        sys.exit('ROM differs from the original US one')
     export(rom, a.pasta, a.so) if a.acao == 'exportar' else build(rom, a.pasta, a.saida)

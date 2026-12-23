@@ -1,9 +1,9 @@
 diff --git a/src/runtime/hd2d_shader.h b/src/runtime/hd2d_shader.h
 new file mode 100644
-index 0000000..eb649d9
+index 0000000..e375f45
 --- /dev/null
 +++ b/src/runtime/hd2d_shader.h
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,193 @@
 +#pragma once
 +// Diorama lighting for tile games drawn from an oblique view. `scene_plane` is
 +// the frame without interface: alpha holds the sprite index (0..127) or 1.0.
@@ -20,6 +20,7 @@ index 0000000..eb649d9
 +uniform vec4 lens;      // x: focus row, y: blur, z: glow, w: vignette
 +uniform vec4 camera;    // x: sin, y: cos of the pitch, z: distance, w: magnification
 +uniform float camera_shift;
++const int tallest=136;
 +uniform ivec2 portrait_at0, portrait_at1;
 +uniform sampler2D portrait0, portrait1;
 +bool borrowed=false,buried=false;
@@ -69,7 +70,10 @@ index 0000000..eb649d9
 +// Samples lie on native texels: half a texel in, in either plane size.
 +vec3 art(vec2 p) {
 +    ivec2 n=inside(ivec2(floor(p)));
-+    if(buried)return texelFetch(ground_plane,n,0).rgb;
++    if(buried) {
++        vec3 below=texelFetch(ground_plane,n,0).rgb;
++        if(any(greaterThan(below,vec3(0.0))))return below;  // the game leaves some ground empty
++    }
 +    if(crisp!=0 || borrowed || height_at(n).y==2)return texelFetch(scene_plane,n,0).rgb;
 +    return texture(art_plane,p/frame()).rgb;
 +}
@@ -79,8 +83,6 @@ index 0000000..eb649d9
 +    for(int i=0;i<4;++i)s+=texture(shadow_plane,p/frame()+(vec2(float(i&1),float(i>>1))*1.5-0.75)*texel).rg;
 +    s*=0.25;
 +    c*=c;                                       // light adds up in linear space
-+    float grey=dot(c,vec3(0.2126,0.7152,0.0722));
-+    c=mix(vec3(grey),c,0.76);
 +    float lit=1.0-s.x*sun.z;
 +    float rise=h.y==0 ? 0.0 : clamp(float(h.x)/56.0,0.0,1.0);
 +    float form=h.y==0 ? 1.0-0.30*s.y : h.y==1 ? mix(0.84,1.16,rise) : mix(0.94,1.10,clamp(float(h.x)/24.0,0.0,1.0));
@@ -118,7 +120,7 @@ index 0000000..eb649d9
 +vec2 standing(vec2 s,int line) {
 +    float depth=depth_of(float(line));
 +    float h=s.y*depth+camera.x*(float(line)-frame().y*0.5);
-+    if(h<0.0 || h>=112.0)return vec2(-1.0);
++    if(h<0.0 || h>=float(tallest))return vec2(-1.0);
 +    vec2 p=vec2(frame().x*0.5+s.x*depth,float(line)-h);
 +    ivec2 n=ivec2(floor(p)),k=height_at(n);
 +    return k.y!=0 && n.y+k.x+1==line ? p : vec2(-1.0);
@@ -129,8 +131,8 @@ index 0000000..eb649d9
 +// Searched once per native pixel. The picture only retries the rows found around it.
 +void search_pass() {
 +    vec2 s=lens_point(gl_FragCoord.xy*frame()/vec2(target_size));
-+    int last=int(floor(ground_row(s))),line=min(last+150,native_size.y+40);
-+    for(int i=0;i<150 && line>last;++i,--line)
++    int last=int(floor(ground_row(s))),line=min(last+tallest+38,native_size.y+40);
++    for(int i=0;i<tallest+38 && line>last;++i,--line)
 +        if(standing(s,line).x>=0.0){result=vec4(float(line+1)/255.0,0.0,0.0,1.0);return;}
 +    result=vec4(0.0,0.0,0.0,1.0);
 +}
@@ -174,7 +176,6 @@ index 0000000..eb649d9
 +        float soft=clamp(max(far-0.22,(-far-0.30)*0.8)*3.2,0.0,1.0)*lens.y;
 +        if(!buried)c=mix(c,texture(soft_plane,p/frame()).rgb,soft);
 +        c+=texture(glow_plane,p/frame()).rgb*lens.z;
-+        if(diorama!=0)c=mix(c,vec3(0.80,0.86,0.90)*(ambient_color+sun_color)*0.75,clamp(far-0.30,0.0,1.0)*0.35);
 +    }
 +    vec2 v=q/frame()-0.5;
 +    c*=1.0-lens.w*smoothstep(0.18,0.62,dot(v,v)*1.6);

@@ -1,4 +1,4 @@
-"""Interpretador Thumb mínimo: roda uma rotina pura da ROM fora do jogo."""
+"""Minimal Thumb interpreter: runs a pure ROM routine outside the game."""
 M = 0xFFFFFFFF
 
 
@@ -163,5 +163,5 @@ class Thumb:
                 r[14] = at + 5
                 pc = at + 4 + k - ((k & 0x400000) << 1)
             else:
-                raise ValueError(f'instrução {h:04x} em {at:08x}')
+                raise ValueError(f'instruction {h:04x} at {at:08x}')
         return r[0]

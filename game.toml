@@ -41,59 +41,59 @@ runtime_start = 0x03000490
 source_start  = 0x089D907C
 size          = 0x00000848
 name          = "iwram_blob"
-note          = "crt0 copia por DMA3; limites lidos do pool literal do crt0"
+note          = "crt0 copies it by DMA3; bounds read from the crt0 literal pool"
 
 [[code_copy]]
 runtime_start = 0x03000000
 source_start  = 0x080D9250
 size          = 0x00000400
 name          = "sound_main_ram"
-note          = "m4aSoundInit copia com CpuSet 0x04000100; literais em 0x080D9ECC"
+note          = "m4aSoundInit copies it with CpuSet 0x04000100; literals at 0x080D9ECC"
 
 [[extra_func]]
 addr = 0x030004DC
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000714
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x0300085C
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000958
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000A1C
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000A54
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000B20
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000C08
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[extra_func]]
 addr = 0x03000C2C
 mode = "arm"
-note = "rotina ARM na IWRAM"
+note = "ARM routine in IWRAM"
 
 [[mod_function_hook]]
 addr = 0x08017DB8

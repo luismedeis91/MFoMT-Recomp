@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Amplia os retratos do jogo 4x com IA e gera graficos/retratos.hd.
+"""Upscale the game portraits 4x with AI into graficos/retratos.hd.
 
-  retratos.py --ia PASTA [saida]
+  retratos.py --ia FOLDER [output]
 
-PASTA é a do realesrgan-ncnn-vulkan (binário e models/), que se baixa em
-https://github.com/xinntao/Real-ESRGAN/releases. O arquivo gerado vem da sua ROM:
-use no seu PC, não distribua.
+FOLDER is the one of realesrgan-ncnn-vulkan (binary and models/), from
+https://github.com/xinntao/Real-ESRGAN/releases. The output comes from your ROM:
+use it on your PC, do not distribute it.
 """
 import argparse
 import hashlib
@@ -22,8 +22,8 @@ from PIL import Image, ImageFilter
 import gfx
 
 ARCHIVE, PAD, SCALE = 0x4C4A44, 8, 4
-MODELS = ('realesrgan-x4plus-anime', 'realesr-animevideov3')  # limpo, fiel
-REJECTED = {3}  # o traço limpo entortou o olhar: usa o fiel nos dois
+MODELS = ('realesrgan-x4plus-anime', 'realesr-animevideov3')  # clean, faithful
+REJECTED = {3}  # the clean model bent the eyes: use the faithful one for both
 
 
 def fnv(data):
@@ -34,7 +34,7 @@ def fnv(data):
 
 
 def bleed(im):
-    """Estende a cor da borda pra fora do contorno, senão o modelo inventa um halo."""
+    """Extend the edge color past the outline, or the model invents a halo."""
     c = Image.new('RGBA', (im.width + 2 * PAD, im.height + 2 * PAD))
     c.paste(im, (PAD, PAD))
     alpha, px = c.getchannel('A'), c.load()
@@ -53,7 +53,7 @@ def bleed(im):
 
 
 def keep_colors(hd, original):
-    """Devolve ao retrato as cores médias do original."""
+    """Give the portrait back the average colors of the original."""
     def soft(im): return np.asarray(im.filter(ImageFilter.GaussianBlur(3)), dtype=np.float32)
     drift = soft(original) - soft(hd.resize(original.size, Image.BOX))
     grown = [np.asarray(Image.fromarray(drift[..., i]).resize(hd.size, Image.BICUBIC)) for i in range(3)]
@@ -78,7 +78,7 @@ def main():
     arg = q.parse_args()
     d = arg.rom.read_bytes()
     if hashlib.sha1(d).hexdigest() != gfx.SHA1:
-        sys.exit('ROM diferente da US original')
+        sys.exit('ROM differs from the original US one')
     a = gfx.archive(d, ARCHIVE)
     out = bytearray(b'MFHD' + struct.pack('<II', a['groups'][1], len(MODELS)))
     with tempfile.TemporaryDirectory() as t:
@@ -93,7 +93,7 @@ def main():
             sources[i] = im, rgb, x0, y0
         for m in MODELS:
             (t / m).mkdir()
-            print('ampliando com', m, flush=True)
+            print('upscaling with', m, flush=True)
             subprocess.run([str(arg.ia.resolve() / 'realesrgan-ncnn-vulkan'), '-i', str(t / 'in'), '-o', str(t / m),
                             '-n', m, '-s', str(SCALE), '-g', arg.gpu], cwd=arg.ia, check=True, stderr=subprocess.DEVNULL)
         for i, (im, rgb, x0, y0) in sources.items():
@@ -112,7 +112,7 @@ def main():
                 out += struct.pack('<I', len(data)) + data
     arg.saida.parent.mkdir(parents=True, exist_ok=True)
     arg.saida.write_bytes(out)
-    print(len(sources), 'retratos em', arg.saida, len(out) // 1024, 'KB')
+    print(len(sources), 'portraits in', arg.saida, len(out) // 1024, 'KB')
 
 
 if __name__ == '__main__':

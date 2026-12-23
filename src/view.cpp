@@ -14,7 +14,7 @@ namespace {
 constexpr std::uint32_t kSubmitSprites = 0x030004DC, kSortWords = 0x03000A54, kDrawWorld = 0x0801844C;
 constexpr std::uint32_t kSpriteWidths = 0x030004C4;
 constexpr std::uint8_t kWidths[12] = {8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32};
-constexpr int kSlack = 8;  // a câmera anda até 4 px entre o sprite e o quadro exibido
+constexpr int kSlack = 8;  // the camera moves up to 4 px between the sprite and the shown frame
 
 Shown shown;
 int previous_x = 0, previous_y = 0;
@@ -27,13 +27,13 @@ bool wide() { return g_ws_active && shown.world; }
 int draw_world(std::uint32_t, int, ArmCpuState* cpu) {
     batch = 0;
     sprites_before = r8(r32(cpu->R[1] + 8));
-    if (!sorted) sprite_first = sprite_last = 0;  // o quadro exibido ainda usa a faixa do desenho anterior
+    if (!sorted) sprite_first = sprite_last = 0;  // the shown frame still uses the previous range
     sorted = false;
     return 0;
 }
 
-// O jogo descarta sprites fora de 240 px. Aqui a faixa aceita vira a da janela:
-// desloca X, alarga a tabela usada só no descarte e desfaz o deslocamento em sort_words.
+// The game culls sprites outside 240 px. This widens the accepted range to the window:
+// shifts X, widens the table used only for culling and undoes the shift in sort_words.
 int submit_sprites(std::uint32_t, int, ArmCpuState* cpu) {
     shift = wide() ? shown.right + kSlack : 0;
     const int extra = wide() ? shown.left + shown.right + 2 * kSlack : 0;
@@ -76,7 +76,7 @@ extern "C" int tilemap(int bg, int x, int y, std::uint16_t* out) {
     return gba::kWsTilemapReplace;
 }
 
-// BG0 é interface: fica no centro da janela, mesmo com o mapa encostado na borda.
+// BG0 is the interface: it stays centered even when the map touches the edge.
 extern "C" int interface_x(int bg, int out_x, int, int* x) {
     if (bg != 0) return 0;
     *x = out_x - shown.center;
@@ -140,7 +140,7 @@ void frame(const gbarecomp::ExtendedViewFrameInfo* info) {
     gba::g_ws_obj_attr_x_provider = on ? &sprite_x : nullptr;
 }
 
-// Mapa menor que a janela: a vista para na borda do mapa e o resto fica preto.
+// Map smaller than the window: the view stops at the map edge and the rest is black.
 void fit_map(gbarecomp::ViewGeometry* g, int drawable_width, int) {
     const World w = world();
     if (!w || !drawable_width || int(g->width) <= w.width * 8) return;
@@ -149,8 +149,8 @@ void fit_map(gbarecomp::ViewGeometry* g, int drawable_width, int) {
     g->extra_right = g->width - 240 - g->extra_left;
 }
 
-// O jogo guarda no registrador só a câmera módulo 8. A pista diz ao renderizador
-// qual dos deslocamentos congruentes é o verdadeiro.
+// The register only holds the camera modulo 8. The hint tells the renderer
+// which of the congruent offsets is the real one.
 std::uint32_t motion_scene(const std::uint8_t*) {
     static int x[3], y[3];
     const World w = world();
