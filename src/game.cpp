@@ -44,6 +44,16 @@ void w8(std::uint32_t a, std::uint8_t v) { store(a, v); }
 void w16(std::uint32_t a, std::uint16_t v) { store(a, v); }
 void w32(std::uint32_t a, std::uint32_t v) { store(a, v); }
 
+void read(std::uint32_t a, void* out, std::size_t bytes) {
+    std::memset(out, 0, bytes);
+    if (auto* p = at(a); p && at(a + std::uint32_t(bytes) - 1)) std::memcpy(out, p, bytes);
+}
+
+float hour(const World& w) {
+    const auto packed = r32(w.save + 0x10);
+    return float(packed >> 16 & 31) + float(packed >> 21 & 63) / 60.f;
+}
+
 World world() {
     World w;
     const auto scene = r32(r32(kController) + 0x35C);

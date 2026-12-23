@@ -1,18 +1,21 @@
 diff --git a/src/common/backends/imgui/launcher_imgui.cpp b/src/common/backends/imgui/launcher_imgui.cpp
-index aadb0d4..06324df 100644
+index aadb0d4..3a1f8cd 100644
 --- a/src/common/backends/imgui/launcher_imgui.cpp
 +++ b/src/common/backends/imgui/launcher_imgui.cpp
-@@ -46,6 +46,9 @@
+@@ -46,6 +46,12 @@
  #include "launcher_sdlcompat.h"   // pulls the right SDL header + event shim
  
  #include "imgui.h"
 +#if __has_include("pad_icons.h")
 +#include "pad_icons.h"
 +#endif
++#if __has_include("launcher_choice.h")
++#include "launcher_choice.h"
++#endif
  #include "consoles/ps2/ps2_background.hpp"
  #include "consoles/gamecube/gamecube_background.hpp"
  #include "launcher_nav.h"
-@@ -5176,6 +5179,48 @@ static const LauncherTexture& player_pad_art(const LauncherModel* m, int pad_sea
+@@ -5176,6 +5182,48 @@ static const LauncherTexture& player_pad_art(const LauncherModel* m, int pad_sea
      return has_swap_art ? (digital ? g_pad_digital : g_pad_analog) : g_pad;
  }
  
@@ -61,7 +64,7 @@ index aadb0d4..06324df 100644
  void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w) {
      char id[24];  snprintf(id, sizeof(id), "player%d", p);
      char eb[40];
-@@ -5202,7 +5247,7 @@ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w
+@@ -5202,7 +5250,7 @@ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w
          // box's spare width.
          const auto& art=player_pad_art(m,p);
          show_pad_art=!(m->system_media_title && !art.id);
@@ -70,7 +73,7 @@ index aadb0d4..06324df 100644
      }
      if(show_pad_art)ImGui::Dummy(ImVec2(0, px(6)));
  
-@@ -5409,14 +5454,14 @@ static void draw_player_card(LauncherModel* m, const LauncherTheme& th, int p, f
+@@ -5409,14 +5457,14 @@ static void draw_player_card(LauncherModel* m, const LauncherTheme& th, int p, f
          const float art_w = px(132.0f), art_gap = px(18.0f);
          const ImVec2 at = ImGui::GetCursorPos();
          if (handheld) draw_handheld_stack(*device, p, art_w);
@@ -87,7 +90,45 @@ index aadb0d4..06324df 100644
          ImGui::Dummy(ImVec2(0, px(6)));
      }
  
-@@ -7345,7 +7390,7 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
+@@ -6374,6 +6422,21 @@ void draw_render_pipeline_controls(LauncherModel* m, const LauncherTheme& th) {
+     ImGui::EndDisabled();
+ }
+ 
++// The one picture option the title itself owns, stored in its own settings.
++static void draw_title_choice(const LauncherTheme& th) {
++#if __has_include("launcher_choice.h")
++    const LauncherChoice& c = launcher_choice();
++    SettingsChoice list[8];
++    const int count = std::min(c.count, 8);
++    for (int i = 0; i < count; ++i) list[i] = {i, c.names[i]};
++    const int now = c.get(), picked = settings_combo_row(c.label, th, "##title_choice", list, count, now);
++    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", c.tip);
++    if (picked != now) c.set(picked);
++#else
++    (void)th;
++#endif
++}
++
+ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+     eyebrow("DISPLAY");
+     if (g_psx_compact_settings) draw_psx_picture_controls(m);
+@@ -6409,6 +6472,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+             ImGui::PopID();
+         }
+         draw_aspect_row(m, th);
++        draw_title_choice(th);
+         if (m->has_integer_scale) {   // NES module: snap the image to integer multiples
+             row_label_right("Integer scaling", th, cb);
+             bool is = m->s.integer_scale != 0;
+@@ -6635,6 +6699,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+         ImGui::PopID();
+     }
+     draw_aspect_row(m, th);
++    draw_title_choice(th);
+ 
+     if (m->has_sharp_filter) {
+         const float fw = settings_cycle_w(m, "Scaling filter", th,
+@@ -7345,7 +7410,7 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
      // With nothing chosen a PlayStation build runs its own OpenBIOS, when it
      // holds one. A build that holds none has nothing selected.
      const char* bp = has_pick ? m->s.bios_path
@@ -96,7 +137,7 @@ index aadb0d4..06324df 100644
                                          : (launcher_model_bundled_bios_offered(m)
                                                 ? "OpenBIOS" : "(none selected)"));
      char elided[192]; elide_left(bp, avail, elided, sizeof(elided));
-@@ -9514,10 +9559,25 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
+@@ -9514,10 +9579,25 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
                          : (slot ? m->pad_binds_alt[p][b] : m->pad_binds[p][b]);
                      if (!pl[0]) pl="(unbound)";
                      if (cap_pad) ImGui::PushStyleColor(ImGuiCol_Button, col(th.accent));
@@ -123,3 +164,27 @@ index aadb0d4..06324df 100644
                      if (ImGui::IsItemHovered() && gba_pad_alternates)
                          ImGui::SetTooltip("%s binding. Both inputs can be used independently.",slot?"Alternate":"Primary");
                      if (cap_pad) ImGui::PopStyleColor();
+@@ -16757,6 +16837,23 @@ void draw_footer(LauncherModel* m, const LauncherTheme& th, float footer_h) {
+         if (ImGui::Checkbox(ui_text("Skip launcher on boot"), &skip))
+             launcher_model_request_skip_toggle(m);
+         }
++#if __has_include("launcher_choice.h")
++        {
++            const LauncherChoice& c = launcher_choice();
++            const int now = c.get();
++            ImGui::SameLine(0, px(28.0f));
++            ImGui::AlignTextToFramePadding();
++            ImGui::TextUnformatted(c.label);
++            ImGui::SameLine(0, px(10.0f));
++            ImGui::SetNextItemWidth(px(230.0f));
++            if (ImGui::BeginCombo("##title_choice_footer", c.names[now])) {
++                for (int i = 0; i < c.count; ++i)
++                    if (ImGui::Selectable(c.names[i], i == now) && i != now) c.set(i);
++                ImGui::EndCombo();
++            }
++            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) ImGui::SetTooltip("%s", c.tip);
++        }
++#endif
+         if (launcher_model_record_replay_available(m)) {
+             ImGui::SameLine(0, px(18.0f));
+             bool rec = m->s.record_replay != 0;

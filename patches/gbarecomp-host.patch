@@ -1,8 +1,206 @@
+diff --git a/src/runtime/hd2d_shader.h b/src/runtime/hd2d_shader.h
+new file mode 100644
+index 0000000..eb649d9
+--- /dev/null
++++ b/src/runtime/hd2d_shader.h
+@@ -0,0 +1,192 @@
++#pragma once
++// Diorama lighting for tile games drawn from an oblique view. `scene_plane` is
++// the frame without interface: alpha holds the sprite index (0..127) or 1.0.
++// `height_plane` (R: height above the base line, G: 0 ground, 0.5 object, 1 sprite)
++// rebuilds depth: a pixel at row y with height h stands on row y+h.
++inline constexpr const char* hd2d_common=R"GLSL(
++uniform sampler2D scene_plane, height_plane, shadow_plane, soft_plane, glow_plane, art_plane, full_plane, text_plane, search_plane, ground_plane;
++uniform usampler2D map_plane;
++uniform ivec2 native_size, target_size, map_origin;
++uniform int feet[128];
++uniform int pass_id, diorama, crisp, fade, portraits;
++uniform vec3 sun_color, ambient_color;
++uniform vec4 sun;       // xy: ground step toward the light per unit of height, z: shadow strength, w: night
++uniform vec4 lens;      // x: focus row, y: blur, z: glow, w: vignette
++uniform vec4 camera;    // x: sin, y: cos of the pitch, z: distance, w: magnification
++uniform float camera_shift;
++uniform ivec2 portrait_at0, portrait_at1;
++uniform sampler2D portrait0, portrait1;
++bool borrowed=false,buried=false;
++vec2 frame() { return vec2(native_size); }
++ivec2 inside(ivec2 p) { return clamp(p,ivec2(0),native_size-1); }
++// x: height, y: class (0 ground, 1 object, 2 sprite)
++ivec2 height_at(ivec2 p) {
++    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,native_size)))return ivec2(0);
++    vec2 v=texelFetch(height_plane,p,0).rg;
++    return ivec2(int(v.x*255.0+0.5),int(v.y*2.0+0.5));
++}
++)GLSL";
++
++inline constexpr const char* hd2d_fragment_source=R"GLSL(
++void height_pass() {
++    ivec2 p=ivec2(gl_FragCoord.xy);
++    int code=int(texelFetch(scene_plane,p,0).a*255.0+0.5);
++    if(code<128) {
++        int foot=feet[code];
++        result=foot<=p.y ? vec4(0.0,0.0,0.0,1.0) : vec4(float(min(foot-1-p.y,255))/255.0,1.0,0.0,1.0);
++        return;
++    }
++    ivec2 m=p+map_origin,size=textureSize(map_plane,0);
++    int h=any(lessThan(m,ivec2(0))) || any(greaterThanEqual(m,size)) ? 0 : int(texelFetch(map_plane,m,0).r);
++    result=h==0 ? vec4(0.0,0.0,0.0,1.0) : vec4(float(h-1)/255.0,0.5,0.0,1.0);
++}
++void shadow_pass() {
++    vec2 p=gl_FragCoord.xy*0.5;
++    ivec2 own=height_at(ivec2(p));
++    float base=floor(p.y)+float(own.x),dark=0.0;
++    int first=own.y==0 ? 2 : 6;
++    for(int k=first;k<96;++k) {
++        float t=float(k);
++        ivec2 q=ivec2(floor(p.x+sun.x*t),floor(p.y+sun.y*t-t));
++        if(q.y<0 || q.x<0 || q.x>=native_size.x)break;
++        ivec2 h=height_at(q);
++        if(h.y!=0 && abs(float(q.y+h.x)-(base+sun.y*t))<=1.5 && float(h.x)>=2.0){dark=1.0;break;}
++    }
++    // Contact shade where a standing object meets the ground.
++    float contact=0.0;
++    if(own.y==0)for(int i=1;i<6;++i) {
++        ivec2 h=height_at(ivec2(p)-ivec2(0,i));
++        if(h.y!=0 && h.x<i+1){contact=1.0-float(i)/6.0;break;}
++    }
++    result=vec4(own.y==0 ? dark : dark*0.55,contact,0.0,1.0);
++}
++// Samples lie on native texels: half a texel in, in either plane size.
++vec3 art(vec2 p) {
++    ivec2 n=inside(ivec2(floor(p)));
++    if(buried)return texelFetch(ground_plane,n,0).rgb;
++    if(crisp!=0 || borrowed || height_at(n).y==2)return texelFetch(scene_plane,n,0).rgb;
++    return texture(art_plane,p/frame()).rgb;
++}
++vec3 shade(vec3 c,vec2 p) {
++    ivec2 h=buried ? ivec2(0) : height_at(ivec2(floor(p)));
++    vec2 s=vec2(0.0),texel=0.5/frame();
++    for(int i=0;i<4;++i)s+=texture(shadow_plane,p/frame()+(vec2(float(i&1),float(i>>1))*1.5-0.75)*texel).rg;
++    s*=0.25;
++    c*=c;                                       // light adds up in linear space
++    float grey=dot(c,vec3(0.2126,0.7152,0.0722));
++    c=mix(vec3(grey),c,0.76);
++    float lit=1.0-s.x*sun.z;
++    float rise=h.y==0 ? 0.0 : clamp(float(h.x)/56.0,0.0,1.0);
++    float form=h.y==0 ? 1.0-0.30*s.y : h.y==1 ? mix(0.84,1.16,rise) : mix(0.94,1.10,clamp(float(h.x)/24.0,0.0,1.0));
++    vec3 light=ambient_color+sun_color*lit*form;
++    // Night keeps window and lamp colors: warm bright pixels carry their own light.
++    float lamp=smoothstep(0.30,0.75,c.r)*smoothstep(0.05,0.35,c.r-c.b)*sun.w*float(h.y==1);
++    c*=mix(light,vec3(1.45,1.2,0.85),lamp);
++    return sqrt(max(c,vec3(0.0)));
++}
++void main_soft() {
++    vec2 p=(vec2(ivec2(gl_FragCoord.xy))+0.5)*frame()/vec2(target_size);
++    result=vec4(shade(texelFetch(scene_plane,inside(ivec2(p)),0).rgb,p),1.0);
++}
++void blur(ivec2 way,int radius,float sigma,bool bright) {
++    vec2 size=vec2(textureSize(soft_plane,0));vec3 sum=vec3(0.0);float total=0.0;
++    for(int i=-radius;i<=radius;++i) {
++        float w=exp(-float(i*i)/(2.0*sigma*sigma));
++        vec3 c=texture(soft_plane,(gl_FragCoord.xy/vec2(target_size))+vec2(way*i)/size).rgb;
++        if(bright) {
++            float top=max(c.r,max(c.g,c.b)),low=min(c.r,min(c.g,c.b));
++            // Saturated grass is not a light source. Near-white and warm highlights are.
++            c*=smoothstep(0.62,1.0,top)*smoothstep(0.18,0.62,low+0.35*max(c.r-c.g*0.8,0.0));
++        }
++        sum+=c*w;total+=w;
++    }
++    result=vec4(sum/total,1.0);
++}
++// Tilted camera at `camera.z` from the frame center. The ground recedes, while each
++// object stays upright and facing the lens on the depth of the row it stands on.
++vec2 lens_point(vec2 q) {
++    return vec2(q.x-frame().x*0.5,frame().y*0.5-q.y+camera_shift)/camera.w;
++}
++float depth_of(float row) { return 1.0-camera.y*(row-frame().y*0.5)/camera.z; }
++// Source position if the object standing just above `line` covers this point. Else x is -1.
++vec2 standing(vec2 s,int line) {
++    float depth=depth_of(float(line));
++    float h=s.y*depth+camera.x*(float(line)-frame().y*0.5);
++    if(h<0.0 || h>=112.0)return vec2(-1.0);
++    vec2 p=vec2(frame().x*0.5+s.x*depth,float(line)-h);
++    ivec2 n=ivec2(floor(p)),k=height_at(n);
++    return k.y!=0 && n.y+k.x+1==line ? p : vec2(-1.0);
++}
++float ground_row(vec2 s) {
++    return frame().y*0.5-s.y/(camera.x-s.y*camera.y/camera.z);
++}
++// Searched once per native pixel. The picture only retries the rows found around it.
++void search_pass() {
++    vec2 s=lens_point(gl_FragCoord.xy*frame()/vec2(target_size));
++    int last=int(floor(ground_row(s))),line=min(last+150,native_size.y+40);
++    for(int i=0;i<150 && line>last;++i,--line)
++        if(standing(s,line).x>=0.0){result=vec4(float(line+1)/255.0,0.0,0.0,1.0);return;}
++    result=vec4(0.0,0.0,0.0,1.0);
++}
++vec3 project(vec2 q) {
++    vec2 s=lens_point(q);
++    ivec2 size=textureSize(search_plane,0),center=ivec2(floor(q));
++    int best=-1;vec2 found=vec2(0.0);
++    for(int i=0;i<9;++i) {
++        int line=int(texelFetch(search_plane,clamp(center+ivec2(i%3-1,i/3-1),ivec2(0),size-1),0).r*255.0+0.5)-1;
++        if(line<=best)continue;
++        vec2 p=standing(s,line);
++        if(p.x>=0.0){best=line;found=p;}
++    }
++    if(best>=0)return vec3(found,float(best));
++    float row=ground_row(s);
++    vec2 ground=vec2(frame().x*0.5+s.x*depth_of(row),row);
++    // Ground that the flat picture hides comes from the ground layer alone.
++    ivec2 n=ivec2(floor(ground));
++    buried=height_at(n).y!=0;
++    borrowed=height_at(n+ivec2(1,0)).y+height_at(n-ivec2(1,0)).y+height_at(n+ivec2(0,1)).y+height_at(n-ivec2(0,1)).y!=0;
++    return vec3(ground,row);
++}
++vec3 over(vec3 below,sampler2D image,ivec2 origin) {
++    ivec2 p=ivec2(gl_FragCoord.xy)-origin*(target_size.x/native_size.x);
++    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,textureSize(image,0))))return below;
++    vec4 c=texelFetch(image,p,0);
++    c.rgb=fade>=0 ? mix(c.rgb,vec3(1.0),float(fade)/16.0) : mix(c.rgb,vec3(0.0),float(-fade)/16.0);
++    return mix(below,c.rgb,c.a);
++}
++void final_pass() {
++    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size);
++    int code=int(texelFetch(full_plane,inside(ivec2(q)),0).a*255.0+0.5);
++    if(code>=192 && code<208){result=vec4(crisp!=0 ? texelFetch(full_plane,inside(ivec2(q)),0).rgb : texture(text_plane,q/frame()).rgb,1.0);return;}
++    vec3 where=diorama!=0 ? project(q) : vec3(q,floor(q.y)+float(height_at(ivec2(q)).x));
++    vec2 p=where.xy;
++    vec3 c;
++    if(any(lessThan(p,vec2(0.0))) || any(greaterThanEqual(p,frame())))c=vec3(0.0);
++    else {
++        c=shade(art(p),p);
++        float far=(lens.x-where.z)/frame().y;
++        float soft=clamp(max(far-0.22,(-far-0.30)*0.8)*3.2,0.0,1.0)*lens.y;
++        if(!buried)c=mix(c,texture(soft_plane,p/frame()).rgb,soft);
++        c+=texture(glow_plane,p/frame()).rgb*lens.z;
++        if(diorama!=0)c=mix(c,vec3(0.80,0.86,0.90)*(ambient_color+sun_color)*0.75,clamp(far-0.30,0.0,1.0)*0.35);
++    }
++    vec2 v=q/frame()-0.5;
++    c*=1.0-lens.w*smoothstep(0.18,0.62,dot(v,v)*1.6);
++    if(code==0 && portraits>0) {
++        if(portraits>1)c=over(c,portrait1,portrait_at1);
++        c=over(c,portrait0,portrait_at0);
++    }
++    result=vec4(c,1.0);
++}
++void main() {
++    if(pass_id==0)height_pass();
++    else if(pass_id==1)shadow_pass();
++    else if(pass_id==2)main_soft();
++    else if(pass_id==3)blur(ivec2(1,0),5,2.2,false);
++    else if(pass_id==4)blur(ivec2(0,1),5,2.2,false);
++    else if(pass_id==5)blur(ivec2(2,0),14,6.0,true);
++    else if(pass_id==6)blur(ivec2(0,1),14,6.0,false);
++    else if(pass_id==7)search_pass();
++    else final_pass();
++}
++)GLSL";
 diff --git a/src/runtime/hd_gpu_renderer.cpp b/src/runtime/hd_gpu_renderer.cpp
-index a293cc4..8c8c076 100644
+index a293cc4..9b07cf7 100644
 --- a/src/runtime/hd_gpu_renderer.cpp
 +++ b/src/runtime/hd_gpu_renderer.cpp
-@@ -7,11 +7,13 @@
+@@ -7,11 +7,14 @@
  #include <cstdlib>
  #include <cstring>
  #include <iterator>
@@ -13,48 +211,163 @@ index a293cc4..8c8c076 100644
  #include "gba_native_draw_frame.h"
  #include "native_gpu_shader.h"
 +#include "xbr_shader.h"
++#include "hd2d_shader.h"
  #endif
  
  #if defined(GBARECOMP_HAVE_SDL2) && !defined(GBARECOMP_WEB_HOST)
-@@ -301,6 +303,12 @@ struct HdGpuRenderer::Impl {
+@@ -210,6 +213,9 @@ void main() {
+     X(void,UseProgram,(GLuint)) X(void,DeleteProgram,(GLuint)) \
+     X(GLint,GetUniformLocation,(GLuint,const GLchar*)) \
+     X(void,Uniform1i,(GLint,GLint)) X(void,Uniform2i,(GLint,GLint,GLint)) \
++    X(void,Uniform1f,(GLint,GLfloat)) X(void,Uniform3f,(GLint,GLfloat,GLfloat,GLfloat)) \
++    X(void,Uniform4f,(GLint,GLfloat,GLfloat,GLfloat,GLfloat)) \
++    X(void,Uniform1iv,(GLint,GLsizei,const GLint*)) \
+     X(void,GenVertexArrays,(GLsizei,GLuint*)) X(void,DeleteVertexArrays,(GLsizei,const GLuint*)) \
+     X(void,BindVertexArray,(GLuint)) X(void,BindBuffer,(GLenum,GLuint)) \
+     X(void,DrawArrays,(GLenum,GLint,GLsizei))
+@@ -243,7 +249,8 @@ struct Gl {
+ struct State {
+     Gl& g;
+     GLint program{},active{},vao{},unpack_buffer{},viewport[4]{},scissor[4]{};
+-    GLint textures[7]{},unpack[6]{};
++    static constexpr unsigned units=13;
++    GLint textures[units]{},unpack[6]{};
+     GLboolean mask[4]{},enabled[8]{};
+     static constexpr GLenum switches[]={GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_STENCIL_TEST,
+         GL_CULL_FACE,GL_DITHER,
+@@ -264,7 +271,7 @@ struct State {
+         g.GetBooleanv(GL_COLOR_WRITEMASK,mask);
+         for(unsigned i=0;i<std::size(switches);++i)enabled[i]=g.IsEnabled(switches[i]);
+         for(unsigned i=0;i<std::size(stores);++i)g.GetIntegerv(stores[i],&unpack[i]);
+-        for(unsigned i=0;i<7;++i) {g.ActiveTexture(GL_TEXTURE0+i);g.GetIntegerv(GL_TEXTURE_BINDING_2D,&textures[i]);}
++        for(unsigned i=0;i<units;++i) {g.ActiveTexture(GL_TEXTURE0+i);g.GetIntegerv(GL_TEXTURE_BINDING_2D,&textures[i]);}
+         g.BindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+         g.PixelStorei(GL_UNPACK_ALIGNMENT,1);g.PixelStorei(GL_UNPACK_ROW_LENGTH,0);
+         g.PixelStorei(GL_UNPACK_SKIP_PIXELS,0);g.PixelStorei(GL_UNPACK_SKIP_ROWS,0);
+@@ -278,7 +285,7 @@ struct State {
+         g.UseProgram(GLuint(program));g.BindVertexArray(GLuint(vao));
+         g.BindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack_buffer));
+         for(unsigned i=0;i<std::size(stores);++i)g.PixelStorei(stores[i],unpack[i]);
+-        for(unsigned i=0;i<7;++i){g.ActiveTexture(GL_TEXTURE0+i);g.BindTexture(GL_TEXTURE_2D,GLuint(textures[i]));}
++        for(unsigned i=0;i<units;++i){g.ActiveTexture(GL_TEXTURE0+i);g.BindTexture(GL_TEXTURE_2D,GLuint(textures[i]));}
+         g.ActiveTexture(GLenum(active));g.Viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+         g.Scissor(scissor[0],scissor[1],scissor[2],scissor[3]);g.ColorMask(mask[0],mask[1],mask[2],mask[3]);
+         for(unsigned i=0;i<std::size(switches);++i){if(enabled[i])g.Enable(switches[i]);else g.Disable(switches[i]);}
+@@ -301,6 +308,17 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
      GLuint native_program{};
      GLuint native_grading_program{};
 +    GLuint xbr_program{};
-+    SDL_Texture* xbr_output{};
-+    unsigned xbr_w{},xbr_h{};
++    struct Target { SDL_Texture* texture{}; unsigned w{},h{}; } xbr_output[2],light[9];
++    Target scene,ground;
++    GLuint light_program{},map_texture{};
++    NativeDiorama map;
++    bool map_on=false;
++    unsigned map_loaded=0;
++    GLint feet[128]{};
 +    NativePortrait portraits[2]{};
 +    int portrait_count=0,portrait_x[2]{},portrait_y[2]{},portrait_loaded[2]{-1,-1},fade=0;
 +    GLuint portrait_textures[2]{};
      SDL_Texture* native_graded{};
      SDL_Texture* native_windows{};
      unsigned native_window_height{};
-@@ -333,11 +341,14 @@ struct HdGpuRenderer::Impl {
+@@ -333,11 +351,19 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
              if(native_program)gl.DeleteProgram(native_program);
              if(native_grading_program)gl.DeleteProgram(native_grading_program);
 +            if(xbr_program)gl.DeleteProgram(xbr_program);
 +            if(portrait_textures[0])gl.DeleteTextures(2,portrait_textures);
++            if(light_program)gl.DeleteProgram(light_program);
++            if(map_texture)gl.DeleteTextures(1,&map_texture);
  #endif
          }
          if(output)SDL_DestroyTexture(output);
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
          if(native_graded)SDL_DestroyTexture(native_graded);
-+        if(xbr_output)SDL_DestroyTexture(xbr_output);
++        for(auto& t:xbr_output)if(t.texture)SDL_DestroyTexture(t.texture);
++        for(auto& t:light)if(t.texture)SDL_DestroyTexture(t.texture);
++        if(scene.texture)SDL_DestroyTexture(scene.texture);
++        if(ground.texture)SDL_DestroyTexture(ground.texture);
          if(native_windows)SDL_DestroyTexture(native_windows);
  #endif
          if(frames)std::fprintf(stderr,"hd_gpu: frames=%llu surface_uploads=%llu\n",
-@@ -607,6 +618,9 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
+@@ -348,6 +374,64 @@ struct HdGpuRenderer::Impl {
+             (unsigned long long)native_draw_calls);
+ #endif
+     }
++    bool target(Target& t,unsigned w,unsigned h) {
++        if(t.texture && t.w==w && t.h==h)return true;
++        if(w>max_texture || h>max_texture)return false;
++        if(t.texture)SDL_DestroyTexture(t.texture);
++        t.texture=SDL_CreateTexture(renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,int(w),int(h));
++        if(!t.texture)return false;
++        SDL_SetTextureBlendMode(t.texture,SDL_BLENDMODE_NONE);
++        SDL_SetTextureScaleMode(t.texture,SDL_ScaleModeLinear);
++        t.w=w;t.h=h;return true;
++    }
++    bool upload_portrait(unsigned unit,int i) {
++        if(!portrait_textures[0])gl.GenTextures(2,portrait_textures);
++        bind(unit,portrait_textures[i]);
++        if(i>=portrait_count)return false;
++        const auto& art=portraits[i];
++        if(portrait_loaded[i]==art.id)return true;
++        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++        gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,art.w*4,art.h*4,0,GL_RGBA,GL_UNSIGNED_BYTE,art.rgba);
++        portrait_loaded[i]=art.id;return true;
++    }
++    // A figure is several consecutive sprites that touch. All of them stand on its lowest row.
++    // Rows of a sprite that hold any pixel, as {first, last + 1}. Empty art returns {0, 0}.
++    static std::pair<int,int> drawn_rows(const uint8_t* vram,const uint8_t* o,int w,int h) {
++        const int tile=o[4]|(o[5]&3)<<8,row_bytes=w/8*32;
++        if(o[1]&32)return {0,h};
++        int first=h,last=0;
++        for(int y=0;y<h;++y)for(int x=0;x<w/8;++x) {
++            const unsigned at=0x10000+(tile*32+y/8*row_bytes+x*32+(y&7)*4)%0x8000;
++            if(!(vram[at]|vram[at+1]|vram[at+2]|vram[at+3]))continue;
++            const int row=(o[3]&32) && !(o[1]&1) ? h-1-y : y;
++            first=std::min(first,row);last=std::max(last,row+1);break;
++        }
++        return last ? std::pair{first,last} : std::pair{0,0};
++    }
++    void find_feet(const uint8_t* vram,const uint8_t* oam,const gba::GbaNativeDrawFrame::RowPolicy& policy) {
++        static constexpr int size[13][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
++        std::fill(std::begin(feet),std::end(feet),0);
++        int first=-1,x0=0,y0=0,x1=0,y1=0,palette=0;
++        auto close=[&](int end){for(int i=first;first>=0 && i<end;++i)feet[i]=y1-y0<=8 ? 0 : y1;first=-1;};
++        const int last=std::clamp(map.sprite_last,0,128);
++        for(int i=std::clamp(map.sprite_first,0,128);i<last;++i) {
++            const auto* o=oam+i*8;const int shape=o[1]>>6;
++            if(shape==3 || (o[1]&3)==2)continue;
++            const auto& placed=policy.objects[i];
++            const int bank=o[5]>>4,wide=(o[1]&3)==3 ? 2 : 1;
++            const int w=size[shape*4+(o[3]>>6)][0]*wide;int h=size[shape*4+(o[3]>>6)][1]*wide;
++            const auto rows=o[1]&1 ? std::pair{0,h} : drawn_rows(vram,o,w,h);
++            if(!rows.second)continue;
++            const int x=placed.captured ? placed.x : ((o[2]|(o[3]&1)<<8)^256)-256;
++            const int y=(placed.captured ? placed.y : o[0]>=160 ? o[0]-256 : o[0])+rows.first;
++            h=rows.second-rows.first;
++            if(first>=0 && bank==palette && x<=x1 && x+w>=x0 && y<=y1 && y+h>=y0) {
++                x0=std::min(x0,x);y0=std::min(y0,y);x1=std::max(x1,x+w);y1=std::max(y1,y+h);
++            } else {close(i);first=i;x0=x;y0=y;x1=x+w;y1=y+h;palette=bank;}
++        }
++        close(last);
++    }
+     GLuint shader(GLenum type,const char* source) {
+         // Version/precision/output declarations vary by host API; hardware
+         // primitives and grading retain one shader body on every platform.
+@@ -607,6 +691,10 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
  #endif
      return s.output;
  }
 +int g_native_motion_hint[4]={};
 +int g_native_panel_opacity=0,g_native_panel_tint=0,g_native_xbr=0;
 +int (*g_native_portraits)(const uint8_t*,const uint8_t*,const uint8_t*,NativePortrait*,int)=nullptr;
++bool (*g_native_diorama)(const uint8_t*,const uint8_t*,NativeDiorama*)=nullptr;
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                                           const runtime::ColorLut* lut, unsigned scale_override,
-@@ -687,8 +701,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -687,8 +775,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  if (!(camera_mask&(1u<<bg)) || !(line.dispcnt&(256u<<bg)) ||
                      half(line.io,8+bg*2)!=half(prior->io,8+bg*2)) continue;
                  const unsigned reg=16+bg*4;
@@ -76,7 +389,7 @@ index a293cc4..8c8c076 100644
                  if (std::abs(dx)>12 || std::abs(dy)>12) {prior=nullptr;break;}
                  meta(135)[bg]=dx;meta(136)[bg]=dy;
              }
-@@ -865,6 +890,27 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -865,6 +964,36 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
              meta(133)[i]=int(a.high_resolution)|(int(a.filter)<<1)|(int(a.high_resolution_filter)<<2);
          }
      }
@@ -101,37 +414,62 @@ index a293cc4..8c8c076 100644
 +            const int level=std::min(middle.io[0x54]&31,16);s.fade=effect==2 ? level : -level;
 +        }
 +    }
++    s.map_on=false;
++    if(g_native_diorama && scale==1 && portraits_allowed && !expand && !frame.geometry().top &&
++       (middle.dispcnt&0x87)==0 && middle.policy.native_left<=view_width) {
++        s.map=NativeDiorama{};
++        s.map_on=g_native_diorama(validation_memory.data(),middle.io.data(),&s.map);
++        if(s.map_on)s.find_feet(validation_memory.data(),middle.oam.data(),middle.policy);
++    }
++    if(s.map_on && !s.target(s.scene,width,height))return nullptr;
++    if(s.map_on && s.map.tilted && !s.target(s.ground,width,height))return nullptr;
      if(!s.output || s.requested_w!=width || s.requested_h!=height) {
          auto* replacement=SDL_CreateTexture(s.renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,width,height);
          if(!replacement)return nullptr;
-@@ -927,6 +973,9 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -882,8 +1011,8 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+     }
+     auto* old=SDL_GetRenderTarget(s.renderer);
+     bool good=true;
+-    for(unsigned pass=0;pass<2 && good;++pass) {
+-        if(SDL_SetRenderTarget(s.renderer,pass==0?s.native_windows:s.output)!=0 ||
++    for(unsigned pass=0;pass<(!s.map_on ? 2u : s.map.tilted ? 4u : 3u) && good;++pass) {
++        if(SDL_SetRenderTarget(s.renderer,pass==0?s.native_windows:pass==1?s.output:pass==2?s.scene.texture:s.ground.texture)!=0 ||
+            SDL_RenderFlush(s.renderer)!=0 || SDL_GL_GetCurrentContext()!=s.context){good=false;break;}
+         {
+             State restore(s.gl);
+@@ -927,6 +1056,11 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  uniform("vram_plane",0);uniform("raster_plane",1);uniform("policy_plane",2);uniform("metadata",3);
                  uniform("window_plane",4);uniform("grading",6);uniform("graded",0);uniform("scale",scale);
                  uniform("previous_weight",previous ? int(previous_weight) : 0);
 +                uniform("panel_opacity",g_native_panel_opacity);uniform("panel_tint",g_native_panel_tint);
++                uniform("layer_mode",s.map_on ? int(pass) : 0);
++                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"map_sprites"),s.map.sprite_first,s.map.sprite_last);
 +                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_a"),int(art_objects[0]),int(art_objects[1]));
 +                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_b"),int(art_objects[2]),int(art_objects[3]));
                  uniform("view_width",view_width);uniform("window_pass",pass==0?1:0);
                  s.gl.Viewport(0,0,pass==0?240:width,pass==0?view_height:height);s.gl.Enable(GL_SCISSOR_TEST);
                  for(const auto& line:frame.lines()) {
-@@ -1006,6 +1055,68 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
+@@ -943,7 +1077,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+                     const unsigned y=unsigned(line.native_y+int(frame.geometry().top)),row_scale=pass==0?1:scale;
+                     s.gl.Scissor(0,y*row_scale,pass==0?240:width,row_scale);s.gl.DrawArrays(GL_TRIANGLES,0,3);++s.native_draw_calls;
+                 }
+-                if(pass==1){s.gl.ActiveTexture(GL_TEXTURE0+4);SDL_GL_UnbindTexture(s.native_windows);}
++                if(pass!=0){s.gl.ActiveTexture(GL_TEXTURE0+4);SDL_GL_UnbindTexture(s.native_windows);}
+                 const auto error=s.gl.GetError();
+                 if(error!=GL_NO_ERROR){std::fprintf(stderr,"native_gpu: render GL error=0x%x; required GPU frame failed\n",unsigned(error));good=false;}
+             }
+@@ -1006,6 +1140,149 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
      if(!good){s.native_failed=true;return nullptr;}
      s.last_output=s.native_graded;return s.native_graded;
  }
-+SDL_Texture* HdGpuRenderer::xbr(SDL_Texture* source,unsigned factor) {
-+    if(!impl_ || impl_->failed || impl_->native_failed || !source || !factor)return nullptr;
++SDL_Texture* HdGpuRenderer::xbr(SDL_Texture* source,unsigned factor,unsigned slot) {
++    if(!impl_ || impl_->failed || impl_->native_failed || !source || !factor || slot>1)return nullptr;
 +    auto& s=*impl_;
 +    const unsigned w=s.width*factor,h=s.height*factor;
-+    if(w>s.max_texture || h>s.max_texture)return nullptr;
-+    if(!s.xbr_output || s.xbr_w!=w || s.xbr_h!=h) {
-+        if(s.xbr_output)SDL_DestroyTexture(s.xbr_output);
-+        s.xbr_output=SDL_CreateTexture(s.renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,w,h);
-+        if(!s.xbr_output)return nullptr;
-+        SDL_SetTextureBlendMode(s.xbr_output,SDL_BLENDMODE_NONE);
-+        s.xbr_w=w;s.xbr_h=h;
-+    }
++    auto& output=s.xbr_output[slot];
++    if(!s.target(output,w,h))return nullptr;
 +    auto* old=SDL_GetRenderTarget(s.renderer);
-+    if(SDL_SetRenderTarget(s.renderer,s.xbr_output)!=0)return nullptr;
++    if(SDL_SetRenderTarget(s.renderer,output.texture)!=0)return nullptr;
 +    bool good=SDL_RenderFlush(s.renderer)==0 && SDL_GL_GetCurrentContext()==s.context;
 +    if(good) {
 +        State restore(s.gl);
@@ -156,21 +494,14 @@ index a293cc4..8c8c076 100644
 +            s.gl.UseProgram(s.xbr_program);s.gl.BindVertexArray(s.vao);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"source_plane"),0);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"factor"),int(factor));
-+            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"portraits"),s.portrait_count);
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"part"),s.map_on && slot==0 ? 1 : 0);
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"portraits"),s.map_on ? 0 : s.portrait_count);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"fade"),s.fade);
-+            if(!s.portrait_textures[0])s.gl.GenTextures(2,s.portrait_textures);
 +            for(int i=0;i<2;++i) {
 +                const std::string n=std::to_string(i);
 +                s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,("portrait"+n).c_str()),i+1);
-+                s.bind(i+1,s.portrait_textures[i]);
-+                if(i>=s.portrait_count)continue;
-+                const auto& art=s.portraits[i];
-+                s.gl.Uniform2i(s.gl.GetUniformLocation(s.xbr_program,("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
-+                if(s.portrait_loaded[i]==art.id)continue;
-+                s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-+                s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-+                s.gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,art.w*4,art.h*4,0,GL_RGBA,GL_UNSIGNED_BYTE,art.rgba);
-+                s.portrait_loaded[i]=art.id;
++                if(s.upload_portrait(i+1,i))
++                    s.gl.Uniform2i(s.gl.GetUniformLocation(s.xbr_program,("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
 +            }
 +            s.gl.Viewport(0,0,w,h);s.gl.Enable(GL_SCISSOR_TEST);s.gl.Scissor(0,0,w,h);
 +            s.gl.DrawArrays(GL_TRIANGLES,0,3);good=s.gl.GetError()==GL_NO_ERROR;
@@ -178,24 +509,120 @@ index a293cc4..8c8c076 100644
 +        }
 +    }
 +    if(SDL_SetRenderTarget(s.renderer,old)!=0)good=false;
-+    return good ? s.xbr_output : nullptr;
++    return good ? output.texture : nullptr;
++}
++bool HdGpuRenderer::has_diorama() const {return impl_ && impl_->map_on && !impl_->native_failed;}
++SDL_Texture* HdGpuRenderer::diorama() {
++    if(!has_diorama())return nullptr;
++    auto& s=*impl_;
++    const unsigned w=s.width,h=s.height;
++    const bool smooth=g_native_xbr==4;
++    SDL_Texture* art=smooth ? xbr(s.scene.texture,4,1) : s.scene.texture;
++    SDL_Texture* text=smooth ? xbr(s.output,4,0) : s.output;
++    if(!art || !text)return nullptr;
++    // height, shadow, soft, soft (blur), soft (blur), glow, glow, search, picture
++    static constexpr unsigned kPicture=8;
++    static constexpr unsigned scales[kPicture+1][2]={{1,1},{2,1},{1,1},{1,1},{1,1},{1,2},{1,2},{1,1},{4,1}};
++    for(unsigned i=0;i<=kPicture;++i)
++        if(!s.target(s.light[i],w*scales[i][0]/scales[i][1],h*scales[i][0]/scales[i][1]))return nullptr;
++    auto* old=SDL_GetRenderTarget(s.renderer);
++    bool good=true;
++    for(unsigned pass=0;pass<=kPicture && good;++pass) {
++        if(pass==7 && !s.map.tilted)continue;
++        auto& output=s.light[pass];
++        if(SDL_SetRenderTarget(s.renderer,output.texture)!=0 || SDL_RenderFlush(s.renderer)!=0 ||
++           SDL_GL_GetCurrentContext()!=s.context){good=false;break;}
++        State restore(s.gl);
++        if(!s.light_program) {
++            const std::string body=std::string(hd2d_common)+hd2d_fragment_source;
++            const auto vertex=s.shader(GL_VERTEX_SHADER,vertex_source);
++            const auto fragment=s.shader(GL_FRAGMENT_SHADER,body.c_str());
++            GLint linked=0;
++            if(vertex && fragment) {
++                s.light_program=s.gl.CreateProgram();
++                s.gl.AttachShader(s.light_program,vertex);s.gl.AttachShader(s.light_program,fragment);
++                s.gl.bind_fragment_output(s.light_program);s.gl.LinkProgram(s.light_program);
++                s.gl.GetProgramiv(s.light_program,GL_LINK_STATUS,&linked);
++                if(!linked){char log[4096]{};s.gl.GetProgramInfoLog(s.light_program,sizeof(log),nullptr,log);
++                    std::fprintf(stderr,"native_gpu: diorama link unavailable: %s\n",log);}
++            }
++            if(vertex)s.gl.DeleteShader(vertex);
++            if(fragment)s.gl.DeleteShader(fragment);
++            if(!linked){good=false;break;}
++        }
++        const auto at=[&](const char* name){return s.gl.GetUniformLocation(s.light_program,name);};
++        s.gl.UseProgram(s.light_program);s.gl.BindVertexArray(s.vao);
++        SDL_Texture* soft=s.light[pass>=3 && pass<=6 ? pass-1 : 4].texture;
++        const std::pair<const char*,SDL_Texture*> inputs[]={
++            {"scene_plane",s.scene.texture},{"height_plane",pass>0 ? s.light[0].texture : nullptr},
++            {"shadow_plane",pass>1 ? s.light[1].texture : nullptr},{"soft_plane",pass>2 ? soft : nullptr},
++            {"glow_plane",pass==kPicture ? s.light[6].texture : nullptr},{"art_plane",pass==kPicture ? art : nullptr},
++            {"full_plane",pass==kPicture ? s.output : nullptr},{"text_plane",pass==kPicture ? text : nullptr},
++            {"search_plane",pass==kPicture ? s.light[7].texture : nullptr},
++            {"ground_plane",pass==kPicture && s.map.tilted ? s.ground.texture : nullptr}};
++        constexpr unsigned kInputs=std::size(inputs);
++        SDL_Texture* bound[kInputs]{};
++        for(unsigned i=0;i<kInputs;++i) {
++            s.gl.Uniform1i(at(inputs[i].first),int(i));
++            if(!inputs[i].second)continue;
++            s.gl.ActiveTexture(GL_TEXTURE0+i);
++            if(SDL_GL_BindTexture(inputs[i].second,nullptr,nullptr)==0)bound[i]=inputs[i].second;
++            else good=false;
++        }
++        s.gl.Uniform1i(at("map_plane"),10);
++        if(!s.map_texture) {
++            s.gl.GenTextures(1,&s.map_texture);s.bind(10,s.map_texture);
++            s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++            s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++        } else s.bind(10,s.map_texture);
++        if(s.map_loaded!=s.map.heights_version) {
++            s.gl.TexImage2D(GL_TEXTURE_2D,0,GL_R8UI,s.map.map_w,s.map.map_h,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,s.map.heights);
++            s.map_loaded=s.map.heights_version;
++        }
++        for(int i=0;i<2;++i) {
++            const std::string n=std::to_string(i);
++            s.gl.Uniform1i(at(("portrait"+n).c_str()),11+i);
++            if(s.upload_portrait(11+i,i))s.gl.Uniform2i(at(("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
++        }
++        s.gl.Uniform1i(at("pass_id"),int(pass));s.gl.Uniform1i(at("diorama"),s.map.tilted);
++        s.gl.Uniform1i(at("crisp"),!smooth);s.gl.Uniform1i(at("fade"),s.fade);
++        s.gl.Uniform1i(at("portraits"),s.portrait_count);
++        s.gl.Uniform2i(at("native_size"),int(w),int(h));s.gl.Uniform2i(at("target_size"),int(output.w),int(output.h));
++        s.gl.Uniform2i(at("map_origin"),s.map.map_x,s.map.map_y);
++        s.gl.Uniform1iv(at("feet"),128,s.feet);
++        s.gl.Uniform3f(at("sun_color"),s.map.sun_color[0],s.map.sun_color[1],s.map.sun_color[2]);
++        s.gl.Uniform3f(at("ambient_color"),s.map.ambient[0],s.map.ambient[1],s.map.ambient[2]);
++        s.gl.Uniform4f(at("sun"),s.map.sun[0],s.map.sun[1],s.map.sun[2],s.map.sun[3]);
++        s.gl.Uniform4f(at("lens"),s.map.lens[0],s.map.lens[1],s.map.lens[2],s.map.lens[3]);
++        s.gl.Uniform4f(at("camera"),s.map.camera[0],s.map.camera[1],s.map.camera[2],s.map.camera[3]);
++        s.gl.Uniform1f(at("camera_shift"),s.map.camera_shift);
++        s.gl.Viewport(0,0,int(output.w),int(output.h));s.gl.Enable(GL_SCISSOR_TEST);
++        s.gl.Scissor(0,0,int(output.w),int(output.h));
++        s.gl.DrawArrays(GL_TRIANGLES,0,3);
++        if(s.gl.GetError()!=GL_NO_ERROR)good=false;
++        for(unsigned i=0;i<kInputs;++i)if(bound[i]){s.gl.ActiveTexture(GL_TEXTURE0+i);SDL_GL_UnbindTexture(bound[i]);}
++    }
++    if(SDL_SetRenderTarget(s.renderer,old)!=0)good=false;
++    return good ? s.light[kPicture].texture : nullptr;
 +}
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>& rgb) {
      if(!impl_ || !impl_->native_output)return false;
      auto& s=*impl_;
-@@ -1059,6 +1170,7 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
+@@ -1059,6 +1336,9 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame&,const runtime::ColorLut*,unsigned,unsigned,unsigned,unsigned,unsigned,const gba::GbaNativeDrawFrame*,const MarginScene*,unsigned){return nullptr;}
  SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut*){return nullptr;}
-+SDL_Texture* HdGpuRenderer::xbr(SDL_Texture*,unsigned){return nullptr;}
++SDL_Texture* HdGpuRenderer::xbr(SDL_Texture*,unsigned,unsigned){return nullptr;}
++bool HdGpuRenderer::has_diorama() const{return false;}
++SDL_Texture* HdGpuRenderer::diorama(){return nullptr;}
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>&){return false;}
  #endif
  bool HdGpuRenderer::readback(std::vector<uint8_t>&,unsigned&,unsigned&){return false;}
 diff --git a/src/runtime/hd_gpu_renderer.h b/src/runtime/hd_gpu_renderer.h
-index d7fe6e8..9280f2e 100644
+index d7fe6e8..d030779 100644
 --- a/src/runtime/hd_gpu_renderer.h
 +++ b/src/runtime/hd_gpu_renderer.h
-@@ -7,6 +7,19 @@ struct SDL_Renderer;
+@@ -7,6 +7,30 @@ struct SDL_Renderer;
  struct SDL_Texture;
  namespace gba { class GbaNativeDrawFrame; }
  namespace gbarecomp {
@@ -212,20 +639,33 @@ index d7fe6e8..9280f2e 100644
 +// Reads object memory of the frame being drawn. Needs g_native_xbr == 4.
 +extern int (*g_native_portraits)(const uint8_t* vram,const uint8_t* oam,const uint8_t* palette,
 +                                 NativePortrait* out,int limit);
++// Depth and light a title adds to its map view. `heights` covers the whole map:
++// 0 is ground, else 1 + the distance to the row where the object stands.
++struct NativeDiorama {
++    bool tilted=false;                      // perspective camera, else the original view
++    int sprite_first=0,sprite_last=0;       // OAM range that belongs to the map
++    int map_x=0,map_y=0,map_w=0,map_h=0;    // map pixel shown at the native origin
++    const uint8_t* heights=nullptr;
++    unsigned heights_version=0;
++    float sun[4]{},sun_color[3]{},ambient[3]{},lens[4]{},camera[4]{},camera_shift=0;
++};
++extern bool (*g_native_diorama)(const uint8_t* vram,const uint8_t* io,NativeDiorama* out);
  namespace runtime { class ColorLut; }
  
  // GPU consumer of immutable presentation jobs. GL symbols are loaded from SDL;
-@@ -38,6 +51,8 @@ public:
+@@ -38,6 +62,10 @@ public:
                                 const MarginScene* scene = nullptr,
                                 unsigned previous_weight = 32768);
      SDL_Texture* native_display(const runtime::ColorLut*);
-+    SDL_Texture* xbr(SDL_Texture* source,unsigned factor);
++    SDL_Texture* xbr(SDL_Texture* source,unsigned factor,unsigned slot=0);
++    bool has_diorama() const;
++    SDL_Texture* diorama();  // null when this frame has no map to light
 +    bool portraits_allowed=true;  // off while color grading replaces the source
      bool readback_native(std::vector<uint8_t>& rgb);
  #endif
      bool readback(std::vector<uint8_t>& rgb, unsigned& width, unsigned& height);
 diff --git a/src/runtime/host_window.cpp b/src/runtime/host_window.cpp
-index 0f50fd6..919e19a 100644
+index 0f50fd6..3ca7f3c 100644
 --- a/src/runtime/host_window.cpp
 +++ b/src/runtime/host_window.cpp
 @@ -110,6 +110,9 @@ Java_org_gbarecomp_GbaNative_setDisplayDpi(JNIEnv*, jclass, jfloat xdpi, jfloat
@@ -260,14 +700,22 @@ index 0f50fd6..919e19a 100644
      // Keep a stable subpixel grid across all samples of a scrolling scene.
 -    const unsigned scale = std::max(motion_scale, frame->scale());
 +    // The smoothing filter reads original pixels, so it replaces subpixel motion.
-+    if(g_native_xbr) previous=nullptr;
++    if(g_native_xbr || g_native_diorama) previous=nullptr;
 +    b->hd_gpu->portraits_allowed=!b->color_lut || b->color_lut->is_passthrough();
-+    const unsigned scale = g_native_xbr ? 1u : std::max(motion_scale, frame->scale());
++    const unsigned scale = g_native_xbr || g_native_diorama ? 1u : std::max(motion_scale, frame->scale());
      if(previous || b->native_frame!=frame || b->native_scale!=scale) {
          if(!b->hd_gpu->render_native(*frame,nullptr,scale,0,4,0,camera_mask,previous,nullptr,previous_weight))return false;
          b->native_frame=previous ? nullptr : frame;
-@@ -2815,6 +2823,14 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+@@ -2813,8 +2821,22 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+         return true;
+     }
  #endif
++    if(auto* lit=b->hd_gpu->diorama()) {
++        SDL_SetTextureScaleMode(lit,SDL_ScaleModeLinear);
++        b->resident_frame=lit;
++        present(nullptr,frame->width()*4,frame->height()*4);
++        return true;
++    }
      auto* texture=b->hd_gpu->native_display(b->color_lut.get());
      if(!texture)return false;
 +    if(g_native_xbr) {
@@ -281,7 +729,7 @@ index 0f50fd6..919e19a 100644
  #if SDL_VERSION_ATLEAST(2,0,12)
      SDL_SetTextureScaleMode(texture,b->linear_filter && !b->integer_scale ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
  #endif
-@@ -3738,6 +3754,8 @@ HostWindow::Events HostWindow::pump() {
+@@ -3738,6 +3760,8 @@ HostWindow::Events HostWindow::pump() {
              Uint16 mods = e.key.keysym.mod;
              if (sym == SDLK_ESCAPE) {
                  ev.quit = true;
@@ -307,20 +755,23 @@ index 97c69d0..6a0016c 100644
              return 1;
          }
 diff --git a/src/runtime/native_gpu_shader.h b/src/runtime/native_gpu_shader.h
-index 31a2ad1..464e0ec 100644
+index 31a2ad1..67f1c4a 100644
 --- a/src/runtime/native_gpu_shader.h
 +++ b/src/runtime/native_gpu_shader.h
-@@ -9,6 +9,9 @@ uniform sampler2D grading, window_plane;
+@@ -9,6 +9,12 @@ uniform sampler2D grading, window_plane;
  uniform isampler2D policy_plane, metadata;
  uniform int graded, scale, view_width, window_pass;
  uniform int previous_weight;
 +uniform int panel_opacity, panel_tint;
 +uniform ivec2 portrait_a, portrait_b;
++// 0 plain frame, 1 frame that marks interface pixels, 2 map alone with sprite indices.
++uniform int layer_mode;
++uniform ivec2 map_sprites;
 +bool object_box;
  int row_id, native_y, native_left, row_flags, physical_x, sub_x, sub_y;
  uint byte_at(int offset) { return texelFetch(raster_plane,ivec2(offset,row_id),0).r; }
  int half_at(int offset) { return int(byte_at(offset)|(byte_at(offset+1)<<8u)); }
-@@ -101,6 +104,7 @@ bool object_pixel(int index,int x,int y,int dispcnt,bool stencil,out uint color,
+@@ -101,6 +107,7 @@ bool object_pixel(int index,int x,int y,int dispcnt,bool stencil,out uint color,
          if((a1&8192)!=0)point.y=dimensions.y-1-point.y;
      }
      if(any(lessThan(point,ivec2(0))) || any(greaterThanEqual(point,dimensions)))return false;
@@ -328,7 +779,7 @@ index 31a2ad1..464e0ec 100644
      bool color256=(a0&8192)!=0;
      ivec2 cell=point/8,within=point&ivec2(7);
      if((dispcnt&64)!=0)tile+=(cell.y*(dimensions.x/8)+cell.x)*(color256?2:1);
-@@ -228,6 +232,46 @@ bool background(int layer,int x,int y,int dispcnt,out uint color,out int key) {
+@@ -228,6 +235,46 @@ bool background(int layer,int x,int y,int dispcnt,out uint color,out int key) {
      else color=vhalf(offset);
      return true;
  }
@@ -375,15 +826,24 @@ index 31a2ad1..464e0ec 100644
  uint blend(uint a,uint b,int eva,int evb) {
      eva=min(eva,16);evb=min(evb,16);
      int r=min(31,(int(a&31u)*eva+int(b&31u)*evb+8)/16);
-@@ -299,6 +343,7 @@ void main() {
+@@ -248,6 +295,7 @@ void output_color(uint color) {
+     ivec3 rgb=(c<<3)|(c>>2);
+     if(graded!=0){int index=(rgb.x>>3)|((rgb.y>>3)<<5)|((rgb.z>>3)<<10);result=vec4(texelFetch(grading,ivec2(index&255,index>>8),0).rgb,1.0);}
+     else result=vec4(vec3(rgb)/255.0,1.0);
++    if(layer_mode==1)result.a=200.0/255.0;
+ }
+ int stencil_at(int x) {
+     if(x<0 || x>=240 || native_y<0 || native_y>=160)return 0;
+@@ -299,14 +347,19 @@ void main() {
      bool foreign=(row_flags&256)!=0;
      if(foreign)top=Pixel(uint(authored.z),65536,2,(control&32)!=0 && (bldcnt&4)!=0,(bldcnt&1024)!=0,true,false);
      bool foreign_hud=false;
+-    for(int layer=0;layer<4;++layer) {
 +    uint panel_color=0u;int panel_key=-1;bool panel_t1=false;
-     for(int layer=0;layer<4;++layer) {
++    for(int layer=layer_mode==2?1:layer_mode==3?3:0;layer<4;++layer) {
          ivec4 background_sample=policy(layer,physical_x);int flags=background_sample.z;
          if((flags&1)!=0 || (foreign && (flags&32)==0))continue;
-@@ -306,7 +351,11 @@ void main() {
+         if((control&(1<<layer))==0 && (flags&16)==0 && ((flags&4)==0 || (row_flags&1)!=0))continue;
          if((row_flags&1)==0 && (flags&2)!=0 && ((flags&4)!=0 || margin) && background_sample.x>=0 && background_sample.x<240 &&
              (raw_window(background_sample.x,background_sample.y,background_sample.x,dispcnt)&(1<<layer))==0)continue;
          uint color;int key;
@@ -396,13 +856,15 @@ index 31a2ad1..464e0ec 100644
              int blend_control=((flags&4)!=0 && (row_flags&1)==0)?raw_window(background_sample.x,background_sample.y,background_sample.x,dispcnt):control;
              Pixel candidate=Pixel(color,key,layer,(blend_control&32)!=0 && (bldcnt&(1<<layer))!=0,(bldcnt&(256<<layer))!=0,true,false);
              if(foreign && !foreign_hud){top=candidate;second=empty_pixel();foreign_hud=true;}
-@@ -317,11 +366,20 @@ void main() {
+@@ -317,23 +370,49 @@ void main() {
          Pixel old=top;top=Pixel(blend(uint(authored.x),old.color,authored.y,16-authored.y),65536,2,
              (control&32)!=0 && (bldcnt&4)!=0,(bldcnt&1024)!=0,true,false);second=old;
      }
+-    if((dispcnt&4096)!=0)for(int index=0;index<128;++index) {
 +    // Replaced artwork is drawn by the next pass. Leave what is behind it here.
 +    Pixel art=empty_pixel();int art_key=2147483647;
-     if((dispcnt&4096)!=0)for(int index=0;index<128;++index) {
++    int first_object=layer_mode==2 ? map_sprites.x : 0,end_object=layer_mode==2 ? min(map_sprites.y,128) : 128;
++    if((dispcnt&4096)!=0 && layer_mode!=3)for(int index=first_object;index<end_object;++index) {
          ivec4 placement=meta(index);bool bypass=(row_flags&1)==0 && (row_flags&4)!=0 && margin && (placement.w&4)!=0;
          if((control&16)==0 && !bypass)continue;
 -        uint color;int mode,key;
@@ -410,6 +872,8 @@ index 31a2ad1..464e0ec 100644
 +        uint color;int mode,key;object_box=false;
 +        bool hit=object_pixel(index,hx-shift,native_y,dispcnt,false,color,mode,key);
 +        int word=index<32?portrait_a.x:index<64?portrait_a.y:index<96?portrait_b.x:portrait_b.y;
++        bool on_map=index>=map_sprites.x && index<map_sprites.y;
++        if(layer_mode==2 && (!on_map || ((word>>(index&31))&1)!=0))continue;
 +        if(((word>>(index&31))&1)!=0) {
 +            if(object_box)art_key=min(art_key,key);
 +            if(hit && key<art.key)art=Pixel(color,key,4,(control&32)!=0 && (bldcnt&16)!=0,(bldcnt&4096)!=0,true,false);
@@ -419,10 +883,12 @@ index 31a2ad1..464e0ec 100644
              insert_pixel(top,second,Pixel(color,key,4,(control&32)!=0 && (bldcnt&16)!=0,(bldcnt&4096)!=0,true,mode==1));
      }
      ivec4 authored_primitive=policy(5,physical_x);
-@@ -329,11 +387,19 @@ void main() {
+-    if((authored_primitive.z&1)!=0 && ((authored_primitive.z&8)!=0 || (control&16)!=0))
++    if(layer_mode<2 && (authored_primitive.z&1)!=0 && ((authored_primitive.z&8)!=0 || (control&16)!=0))
          insert_pixel(top,second,Pixel(uint(authored_primitive.x),authored_primitive.y,4,
              (authored_primitive.z&2)!=0 && (control&32)!=0,(authored_primitive.z&4)!=0,true,(authored_primitive.z&16)!=0));
-     if(w.w!=0)insert_pixel(top,second,Pixel(uint(authored_primitive.w),-1,0,false,false,true,false));
+-    if(w.w!=0)insert_pixel(top,second,Pixel(uint(authored_primitive.w),-1,0,false,false,true,false));
++    if(layer_mode<2 && w.w!=0)insert_pixel(top,second,Pixel(uint(authored_primitive.w),-1,0,false,false,true,false));
 +    bool open_art=art_key<top.key;
 +    if(open_art && panel_key>=0 && panel_key<art_key){open_art=false;insert_pixel(top,second,art);}
      uint color=top.color;
@@ -436,15 +902,21 @@ index 31a2ad1..464e0ec 100644
 +        color=blend(tinted,color,panel_opacity,16-panel_opacity);
 +    }
      output_color(color);
++    if(layer_mode!=0) {
++        int index=top.layer==4 && top.key>=0 ? top.key&255 : -1;
++        bool on_map=index>=map_sprites.x && index<map_sprites.y;
++        if(layer_mode==2)result.a=on_map && index<128 ? float(index)/255.0 : 1.0;
++        else if(panel_key<0 && top.layer!=0 && (top.layer!=4 || on_map))result.a=1.0;
++    }
 +    if(open_art)result.a=0.0;
  }
  )GLSL";
 diff --git a/src/runtime/xbr_shader.h b/src/runtime/xbr_shader.h
 new file mode 100644
-index 0000000..bc9d84f
+index 0000000..4a97456
 --- /dev/null
 +++ b/src/runtime/xbr_shader.h
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,218 @@
 +/*
 +   Hyllian's xBR-lv2 Shader
 +   
@@ -477,6 +949,7 @@ index 0000000..bc9d84f
 +#define lv2_cf 2.0
 +uniform sampler2D source_plane;
 +uniform int factor, portraits, fade;
++uniform int part;   // 0 whole picture, 1 interface only
 +uniform sampler2D portrait0, portrait1;
 +uniform ivec2 portrait_at0, portrait_at1;
 +vec3 px_at(ivec2 p) {
@@ -556,17 +1029,33 @@ index 0000000..bc9d84f
 +    ivec2 at=ivec2(gl_FragCoord.xy)/factor;
 +    vec2 fp=fract(gl_FragCoord.xy/float(factor));
 +
++    if(part!=0) {
++        vec4 own=texelFetch(source_plane,at,0);
++        int code=int(own.a*255.0+0.5);
++        if(code<192 || code>=208){result=vec4(own.rgb,1.0);return;}
++    }
++
++    vec3 E=px_at(at);
++    vec3 B=px_at(at+ivec2(0,-1));
++    vec3 D=px_at(at+ivec2(-1,0));
++    vec3 F=px_at(at+ivec2(1,0));
++    vec3 H=px_at(at+ivec2(0,1));
++    // Every corner rule needs a vertical and a horizontal neighbor that differ.
++    if((B==E && H==E) || (D==E && F==E)) {
++        vec3 same=E;
++        if(portraits>0 && texelFetch(source_plane,at,0).a<0.5) {
++            if(portraits>1)same=over(same,portrait1,portrait_at1);
++            same=over(same,portrait0,portrait_at0);
++        }
++        result=vec4(same,1.0);
++        return;
++    }
 +    vec3 A1=px_at(at+ivec2(-1,-2));
 +    vec3 B1=px_at(at+ivec2(0,-2));
 +    vec3 C1=px_at(at+ivec2(1,-2));
 +    vec3 A=px_at(at+ivec2(-1,-1));
-+    vec3 B=px_at(at+ivec2(0,-1));
 +    vec3 C=px_at(at+ivec2(1,-1));
-+    vec3 D=px_at(at+ivec2(-1,0));
-+    vec3 E=px_at(at+ivec2(0,0));
-+    vec3 F=px_at(at+ivec2(1,0));
 +    vec3 G=px_at(at+ivec2(-1,1));
-+    vec3 H=px_at(at+ivec2(0,1));
 +    vec3 I=px_at(at+ivec2(1,1));
 +    vec3 G5=px_at(at+ivec2(-1,2));
 +    vec3 H5=px_at(at+ivec2(0,2));

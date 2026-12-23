@@ -40,6 +40,12 @@ EDITAR GRAFICOS (na pasta do projeto, precisa de Python com Pillow)
   python3 tools/gfx.py montar            gera graficos.ips so com o que mudou
   Ponha o .ips numa pasta graficos/ ao lado do executavel. Tire pra voltar ao original.
 
+HD-2D (opcional, vem desligado)
+  Escolha na primeira tela do launcher, ao lado do Play, ou em Esc > Imagem > HD-2D.
+  Luz e sombra: camera original, com sol conforme a hora, sombras, brilho e desfoque.
+  Diorama: a mesma luz com a camera inclinada. Dentro de casa a camera continua reta.
+  Com HD-2D ligado, o Movimento fluido fica desligado.
+
 Retratos HD
   python3 tools/retratos.py --ia PASTA   gera graficos/retratos.hd (PASTA = realesrgan-ncnn-vulkan)
   Escolha em Esc > Imagem > Retratos. Precisa do filtro suave. O arquivo vem da sua ROM: nao distribua.

@@ -16,22 +16,19 @@ constexpr std::uint32_t kSpriteWidths = 0x030004C4;
 constexpr std::uint8_t kWidths[12] = {8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32};
 constexpr int kSlack = 8;  // a câmera anda até 4 px entre o sprite e o quadro exibido
 
-struct Latch {
-    World world;
-    int camera_x = 0, camera_y = 0;
-    int left = 0, right = 0, center = 0;
-    int first_sprite = 0, last_sprite = 0;
-} shown;
+Shown shown;
 int previous_x = 0, previous_y = 0;
 std::uint32_t batch = 0;
 int shift = 0, sprites_before = 0, sprite_first = 0, sprite_last = 0;
+bool sorted = false;
 
 bool wide() { return g_ws_active && shown.world; }
 
 int draw_world(std::uint32_t, int, ArmCpuState* cpu) {
     batch = 0;
     sprites_before = r8(r32(cpu->R[1] + 8));
-    sprite_first = sprite_last = 0;
+    if (!sorted) sprite_first = sprite_last = 0;  // o quadro exibido ainda usa a faixa do desenho anterior
+    sorted = false;
     return 0;
 }
 
@@ -57,6 +54,7 @@ int sort_words(std::uint32_t, int, ArmCpuState* cpu) {
     }
     sprite_first = sprites_before;
     sprite_last = sprites_before + count;
+    sorted = true;
     batch = 0;
     return 0;
 }
@@ -165,6 +163,12 @@ std::uint32_t motion_scene(const std::uint8_t*) {
     return (w.map_id << 8) + w.data_id + 1;
 }
 }  // namespace
+
+Shown on_screen() {
+    Shown s = shown;
+    if (!g_ws_active) s.left = s.right = s.center = 0;
+    return s;
+}
 
 int native_left() { return g_ws_active ? shown.left : 0; }
 
