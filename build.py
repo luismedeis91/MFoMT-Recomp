@@ -117,6 +117,8 @@ def package(a, target):
             if (ROOT / module / f).is_file():
                 link(ROOT / module / f, out / 'licencas' / f'{module}-{f}')
     link(a.rom, out / 'rom/mfomt_us.gba')
+    if (ROOT / 'graficos/retratos.hd').is_file():
+        link(ROOT / 'graficos/retratos.hd', out / 'graficos/retratos.hd')
 
 
 p = argparse.ArgumentParser(description=__doc__)

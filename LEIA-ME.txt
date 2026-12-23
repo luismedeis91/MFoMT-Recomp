@@ -40,5 +40,9 @@ EDITAR GRAFICOS (na pasta do projeto, precisa de Python com Pillow)
   python3 tools/gfx.py montar            gera graficos.ips so com o que mudou
   Ponha o .ips numa pasta graficos/ ao lado do executavel. Tire pra voltar ao original.
 
+Retratos HD
+  python3 tools/retratos.py --ia PASTA   gera graficos/retratos.hd (PASTA = realesrgan-ncnn-vulkan)
+  Escolha em Esc > Imagem > Retratos. Precisa do filtro suave. O arquivo vem da sua ROM: nao distribua.
+
 Projeto de fa, sem fins lucrativos. Feito com gbarecomp (PolyForm Noncommercial).
 A ROM e sua: nao distribua a pasta rom/ junto.

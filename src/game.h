@@ -31,6 +31,9 @@ namespace pixels {
 void apply(int filter, int panel_opacity, int panel_tint);
 void configure(gbarecomp::RunOptions& opts);
 }
+namespace portraits {
+void apply(int choice);
+}
 namespace legend {
 void configure(gbarecomp::RunOptions& opts);
 }

@@ -1,8 +1,14 @@
 diff --git a/src/runtime/hd_gpu_renderer.cpp b/src/runtime/hd_gpu_renderer.cpp
-index a293cc4..757f290 100644
+index a293cc4..8c8c076 100644
 --- a/src/runtime/hd_gpu_renderer.cpp
 +++ b/src/runtime/hd_gpu_renderer.cpp
-@@ -12,6 +12,7 @@
+@@ -7,11 +7,13 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <iterator>
++#include <string>
+ #include <unordered_map>
+ #include <utility>
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  #include "gba_native_draw_frame.h"
  #include "native_gpu_shader.h"
@@ -10,21 +16,25 @@ index a293cc4..757f290 100644
  #endif
  
  #if defined(GBARECOMP_HAVE_SDL2) && !defined(GBARECOMP_WEB_HOST)
-@@ -301,6 +302,9 @@ struct HdGpuRenderer::Impl {
+@@ -301,6 +303,12 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
      GLuint native_program{};
      GLuint native_grading_program{};
 +    GLuint xbr_program{};
 +    SDL_Texture* xbr_output{};
 +    unsigned xbr_w{},xbr_h{};
++    NativePortrait portraits[2]{};
++    int portrait_count=0,portrait_x[2]{},portrait_y[2]{},portrait_loaded[2]{-1,-1},fade=0;
++    GLuint portrait_textures[2]{};
      SDL_Texture* native_graded{};
      SDL_Texture* native_windows{};
      unsigned native_window_height{};
-@@ -333,11 +337,13 @@ struct HdGpuRenderer::Impl {
+@@ -333,11 +341,14 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
              if(native_program)gl.DeleteProgram(native_program);
              if(native_grading_program)gl.DeleteProgram(native_grading_program);
 +            if(xbr_program)gl.DeleteProgram(xbr_program);
++            if(portrait_textures[0])gl.DeleteTextures(2,portrait_textures);
  #endif
          }
          if(output)SDL_DestroyTexture(output);
@@ -34,16 +44,17 @@ index a293cc4..757f290 100644
          if(native_windows)SDL_DestroyTexture(native_windows);
  #endif
          if(frames)std::fprintf(stderr,"hd_gpu: frames=%llu surface_uploads=%llu\n",
-@@ -607,6 +613,8 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
+@@ -607,6 +618,9 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
  #endif
      return s.output;
  }
 +int g_native_motion_hint[4]={};
 +int g_native_panel_opacity=0,g_native_panel_tint=0,g_native_xbr=0;
++int (*g_native_portraits)(const uint8_t*,const uint8_t*,const uint8_t*,NativePortrait*,int)=nullptr;
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                                           const runtime::ColorLut* lut, unsigned scale_override,
-@@ -687,8 +695,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -687,8 +701,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  if (!(camera_mask&(1u<<bg)) || !(line.dispcnt&(256u<<bg)) ||
                      half(line.io,8+bg*2)!=half(prior->io,8+bg*2)) continue;
                  const unsigned reg=16+bg*4;
@@ -65,15 +76,45 @@ index a293cc4..757f290 100644
                  if (std::abs(dx)>12 || std::abs(dy)>12) {prior=nullptr;break;}
                  meta(135)[bg]=dx;meta(136)[bg]=dy;
              }
-@@ -927,6 +946,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -865,6 +890,27 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+             meta(133)[i]=int(a.high_resolution)|(int(a.filter)<<1)|(int(a.high_resolution_filter)<<2);
+         }
+     }
++    s.portrait_count=0;s.fade=0;
++    unsigned art_objects[4]{};
++    const auto& middle=frame.lines()[view_height/2];
++    if(g_native_portraits && g_native_xbr==4 && scale==1 && portraits_allowed && !expand &&
++       (middle.dispcnt&0x1047)==0x1040 && !middle.io[0x4d]) {
++        s.portrait_count=g_native_portraits(validation_memory.data(),middle.oam.data(),
++                                            middle.palette.data(),s.portraits,2);
++        for(int i=0;i<s.portrait_count;++i) {
++            const auto& art=s.portraits[i];const auto* o=middle.oam.data()+art.object*8;
++            const auto& placed=middle.policy.objects[art.object];
++            int x=((o[2]|(o[3]&1)<<8)^256)-256,y=o[0]>=160 ? o[0]-256 : o[0];
++            if(placed.captured){x=placed.x;y=placed.y;}
++            s.portrait_x[i]=x+art.x+int(middle.policy.native_left);
++            s.portrait_y[i]=y+art.y+int(frame.geometry().top);
++            for(unsigned k=0;k<4;++k)art_objects[k]|=art.objects[k];
++        }
++        const int effect=middle.io[0x50]>>6;
++        if((middle.io[0x50]&16) && effect>=2) {
++            const int level=std::min(middle.io[0x54]&31,16);s.fade=effect==2 ? level : -level;
++        }
++    }
+     if(!s.output || s.requested_w!=width || s.requested_h!=height) {
+         auto* replacement=SDL_CreateTexture(s.renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,width,height);
+         if(!replacement)return nullptr;
+@@ -927,6 +973,9 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  uniform("vram_plane",0);uniform("raster_plane",1);uniform("policy_plane",2);uniform("metadata",3);
                  uniform("window_plane",4);uniform("grading",6);uniform("graded",0);uniform("scale",scale);
                  uniform("previous_weight",previous ? int(previous_weight) : 0);
 +                uniform("panel_opacity",g_native_panel_opacity);uniform("panel_tint",g_native_panel_tint);
++                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_a"),int(art_objects[0]),int(art_objects[1]));
++                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_b"),int(art_objects[2]),int(art_objects[3]));
                  uniform("view_width",view_width);uniform("window_pass",pass==0?1:0);
                  s.gl.Viewport(0,0,pass==0?240:width,pass==0?view_height:height);s.gl.Enable(GL_SCISSOR_TEST);
                  for(const auto& line:frame.lines()) {
-@@ -1006,6 +1026,52 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
+@@ -1006,6 +1055,68 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
      if(!good){s.native_failed=true;return nullptr;}
      s.last_output=s.native_graded;return s.native_graded;
  }
@@ -115,6 +156,22 @@ index a293cc4..757f290 100644
 +            s.gl.UseProgram(s.xbr_program);s.gl.BindVertexArray(s.vao);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"source_plane"),0);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"factor"),int(factor));
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"portraits"),s.portrait_count);
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"fade"),s.fade);
++            if(!s.portrait_textures[0])s.gl.GenTextures(2,s.portrait_textures);
++            for(int i=0;i<2;++i) {
++                const std::string n=std::to_string(i);
++                s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,("portrait"+n).c_str()),i+1);
++                s.bind(i+1,s.portrait_textures[i]);
++                if(i>=s.portrait_count)continue;
++                const auto& art=s.portraits[i];
++                s.gl.Uniform2i(s.gl.GetUniformLocation(s.xbr_program,("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
++                if(s.portrait_loaded[i]==art.id)continue;
++                s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++                s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++                s.gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,art.w*4,art.h*4,0,GL_RGBA,GL_UNSIGNED_BYTE,art.rgba);
++                s.portrait_loaded[i]=art.id;
++            }
 +            s.gl.Viewport(0,0,w,h);s.gl.Enable(GL_SCISSOR_TEST);s.gl.Scissor(0,0,w,h);
 +            s.gl.DrawArrays(GL_TRIANGLES,0,3);good=s.gl.GetError()==GL_NO_ERROR;
 +            s.gl.ActiveTexture(GL_TEXTURE0);SDL_GL_UnbindTexture(source);
@@ -126,7 +183,7 @@ index a293cc4..757f290 100644
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>& rgb) {
      if(!impl_ || !impl_->native_output)return false;
      auto& s=*impl_;
-@@ -1059,6 +1125,7 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
+@@ -1059,6 +1170,7 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame&,const runtime::ColorLut*,unsigned,unsigned,unsigned,unsigned,unsigned,const gba::GbaNativeDrawFrame*,const MarginScene*,unsigned){return nullptr;}
  SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut*){return nullptr;}
@@ -135,10 +192,10 @@ index a293cc4..757f290 100644
  #endif
  bool HdGpuRenderer::readback(std::vector<uint8_t>&,unsigned&,unsigned&){return false;}
 diff --git a/src/runtime/hd_gpu_renderer.h b/src/runtime/hd_gpu_renderer.h
-index d7fe6e8..e5aa3b9 100644
+index d7fe6e8..9280f2e 100644
 --- a/src/runtime/hd_gpu_renderer.h
 +++ b/src/runtime/hd_gpu_renderer.h
-@@ -7,6 +7,10 @@ struct SDL_Renderer;
+@@ -7,6 +7,19 @@ struct SDL_Renderer;
  struct SDL_Texture;
  namespace gba { class GbaNativeDrawFrame; }
  namespace gbarecomp {
@@ -146,19 +203,29 @@ index d7fe6e8..e5aa3b9 100644
 +extern int g_native_panel_opacity;  // 0 keeps the checkerboard, 1..16 blends it
 +extern int g_native_panel_tint;     // 0 keeps the game's color
 +extern int g_native_xbr;            // 0 off, else the output factor
++// A sprite group a title replaces with 4x artwork. Position is relative to `object`.
++struct NativePortrait {
++    int object, x, y, w, h, id;
++    unsigned objects[4];
++    const uint8_t* rgba;
++};
++// Reads object memory of the frame being drawn. Needs g_native_xbr == 4.
++extern int (*g_native_portraits)(const uint8_t* vram,const uint8_t* oam,const uint8_t* palette,
++                                 NativePortrait* out,int limit);
  namespace runtime { class ColorLut; }
  
  // GPU consumer of immutable presentation jobs. GL symbols are loaded from SDL;
-@@ -38,6 +42,7 @@ public:
+@@ -38,6 +51,8 @@ public:
                                 const MarginScene* scene = nullptr,
                                 unsigned previous_weight = 32768);
      SDL_Texture* native_display(const runtime::ColorLut*);
 +    SDL_Texture* xbr(SDL_Texture* source,unsigned factor);
++    bool portraits_allowed=true;  // off while color grading replaces the source
      bool readback_native(std::vector<uint8_t>& rgb);
  #endif
      bool readback(std::vector<uint8_t>& rgb, unsigned& width, unsigned& height);
 diff --git a/src/runtime/host_window.cpp b/src/runtime/host_window.cpp
-index 0f50fd6..fb4c672 100644
+index 0f50fd6..919e19a 100644
 --- a/src/runtime/host_window.cpp
 +++ b/src/runtime/host_window.cpp
 @@ -110,6 +110,9 @@ Java_org_gbarecomp_GbaNative_setDisplayDpi(JNIEnv*, jclass, jfloat xdpi, jfloat
@@ -187,18 +254,19 @@ index 0f50fd6..fb4c672 100644
      b->controller_wheel = ri_sdl_controller_is_wheel(controller) != 0;
      b->pedal_gate = {};
  #if defined(GBARECOMP_GBA_PAD_BINDS)
-@@ -2797,7 +2802,9 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+@@ -2797,7 +2802,10 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
      if(!frame || !hd_jobs_available())return false;
      auto* b=static_cast<Backend*>(impl_);
      // Keep a stable subpixel grid across all samples of a scrolling scene.
 -    const unsigned scale = std::max(motion_scale, frame->scale());
 +    // The smoothing filter reads original pixels, so it replaces subpixel motion.
 +    if(g_native_xbr) previous=nullptr;
++    b->hd_gpu->portraits_allowed=!b->color_lut || b->color_lut->is_passthrough();
 +    const unsigned scale = g_native_xbr ? 1u : std::max(motion_scale, frame->scale());
      if(previous || b->native_frame!=frame || b->native_scale!=scale) {
          if(!b->hd_gpu->render_native(*frame,nullptr,scale,0,4,0,camera_mask,previous,nullptr,previous_weight))return false;
          b->native_frame=previous ? nullptr : frame;
-@@ -2815,6 +2822,14 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+@@ -2815,6 +2823,14 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
  #endif
      auto* texture=b->hd_gpu->native_display(b->color_lut.get());
      if(!texture)return false;
@@ -213,7 +281,7 @@ index 0f50fd6..fb4c672 100644
  #if SDL_VERSION_ATLEAST(2,0,12)
      SDL_SetTextureScaleMode(texture,b->linear_filter && !b->integer_scale ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
  #endif
-@@ -3738,6 +3753,8 @@ HostWindow::Events HostWindow::pump() {
+@@ -3738,6 +3754,8 @@ HostWindow::Events HostWindow::pump() {
              Uint16 mods = e.key.keysym.mod;
              if (sym == SDLK_ESCAPE) {
                  ev.quit = true;
@@ -239,18 +307,28 @@ index 97c69d0..6a0016c 100644
              return 1;
          }
 diff --git a/src/runtime/native_gpu_shader.h b/src/runtime/native_gpu_shader.h
-index 31a2ad1..ff18cf7 100644
+index 31a2ad1..464e0ec 100644
 --- a/src/runtime/native_gpu_shader.h
 +++ b/src/runtime/native_gpu_shader.h
-@@ -9,6 +9,7 @@ uniform sampler2D grading, window_plane;
+@@ -9,6 +9,9 @@ uniform sampler2D grading, window_plane;
  uniform isampler2D policy_plane, metadata;
  uniform int graded, scale, view_width, window_pass;
  uniform int previous_weight;
 +uniform int panel_opacity, panel_tint;
++uniform ivec2 portrait_a, portrait_b;
++bool object_box;
  int row_id, native_y, native_left, row_flags, physical_x, sub_x, sub_y;
  uint byte_at(int offset) { return texelFetch(raster_plane,ivec2(offset,row_id),0).r; }
  int half_at(int offset) { return int(byte_at(offset)|(byte_at(offset+1)<<8u)); }
-@@ -228,6 +229,46 @@ bool background(int layer,int x,int y,int dispcnt,out uint color,out int key) {
+@@ -101,6 +104,7 @@ bool object_pixel(int index,int x,int y,int dispcnt,bool stencil,out uint color,
+         if((a1&8192)!=0)point.y=dimensions.y-1-point.y;
+     }
+     if(any(lessThan(point,ivec2(0))) || any(greaterThanEqual(point,dimensions)))return false;
++    object_box=true;
+     bool color256=(a0&8192)!=0;
+     ivec2 cell=point/8,within=point&ivec2(7);
+     if((dispcnt&64)!=0)tile+=(cell.y*(dimensions.x/8)+cell.x)*(color256?2:1);
+@@ -228,6 +232,46 @@ bool background(int layer,int x,int y,int dispcnt,out uint color,out int key) {
      else color=vhalf(offset);
      return true;
  }
@@ -297,7 +375,7 @@ index 31a2ad1..ff18cf7 100644
  uint blend(uint a,uint b,int eva,int evb) {
      eva=min(eva,16);evb=min(evb,16);
      int r=min(31,(int(a&31u)*eva+int(b&31u)*evb+8)/16);
-@@ -299,6 +340,7 @@ void main() {
+@@ -299,6 +343,7 @@ void main() {
      bool foreign=(row_flags&256)!=0;
      if(foreign)top=Pixel(uint(authored.z),65536,2,(control&32)!=0 && (bldcnt&4)!=0,(bldcnt&1024)!=0,true,false);
      bool foreign_hud=false;
@@ -305,7 +383,7 @@ index 31a2ad1..ff18cf7 100644
      for(int layer=0;layer<4;++layer) {
          ivec4 background_sample=policy(layer,physical_x);int flags=background_sample.z;
          if((flags&1)!=0 || (foreign && (flags&32)==0))continue;
-@@ -306,7 +348,11 @@ void main() {
+@@ -306,7 +351,11 @@ void main() {
          if((row_flags&1)==0 && (flags&2)!=0 && ((flags&4)!=0 || margin) && background_sample.x>=0 && background_sample.x<240 &&
              (raw_window(background_sample.x,background_sample.y,background_sample.x,dispcnt)&(1<<layer))==0)continue;
          uint color;int key;
@@ -318,7 +396,37 @@ index 31a2ad1..ff18cf7 100644
              int blend_control=((flags&4)!=0 && (row_flags&1)==0)?raw_window(background_sample.x,background_sample.y,background_sample.x,dispcnt):control;
              Pixel candidate=Pixel(color,key,layer,(blend_control&32)!=0 && (bldcnt&(1<<layer))!=0,(bldcnt&(256<<layer))!=0,true,false);
              if(foreign && !foreign_hud){top=candidate;second=empty_pixel();foreign_hud=true;}
-@@ -334,6 +380,11 @@ void main() {
+@@ -317,11 +366,20 @@ void main() {
+         Pixel old=top;top=Pixel(blend(uint(authored.x),old.color,authored.y,16-authored.y),65536,2,
+             (control&32)!=0 && (bldcnt&4)!=0,(bldcnt&1024)!=0,true,false);second=old;
+     }
++    // Replaced artwork is drawn by the next pass. Leave what is behind it here.
++    Pixel art=empty_pixel();int art_key=2147483647;
+     if((dispcnt&4096)!=0)for(int index=0;index<128;++index) {
+         ivec4 placement=meta(index);bool bypass=(row_flags&1)==0 && (row_flags&4)!=0 && margin && (placement.w&4)!=0;
+         if((control&16)==0 && !bypass)continue;
+-        uint color;int mode,key;
+-        if(object_pixel(index,hx-shift,native_y,dispcnt,false,color,mode,key) && mode!=2)
++        uint color;int mode,key;object_box=false;
++        bool hit=object_pixel(index,hx-shift,native_y,dispcnt,false,color,mode,key);
++        int word=index<32?portrait_a.x:index<64?portrait_a.y:index<96?portrait_b.x:portrait_b.y;
++        if(((word>>(index&31))&1)!=0) {
++            if(object_box)art_key=min(art_key,key);
++            if(hit && key<art.key)art=Pixel(color,key,4,(control&32)!=0 && (bldcnt&16)!=0,(bldcnt&4096)!=0,true,false);
++            continue;
++        }
++        if(hit && mode!=2)
+             insert_pixel(top,second,Pixel(color,key,4,(control&32)!=0 && (bldcnt&16)!=0,(bldcnt&4096)!=0,true,mode==1));
+     }
+     ivec4 authored_primitive=policy(5,physical_x);
+@@ -329,11 +387,19 @@ void main() {
+         insert_pixel(top,second,Pixel(uint(authored_primitive.x),authored_primitive.y,4,
+             (authored_primitive.z&2)!=0 && (control&32)!=0,(authored_primitive.z&4)!=0,true,(authored_primitive.z&16)!=0));
+     if(w.w!=0)insert_pixel(top,second,Pixel(uint(authored_primitive.w),-1,0,false,false,true,false));
++    bool open_art=art_key<top.key;
++    if(open_art && panel_key>=0 && panel_key<art_key){open_art=false;insert_pixel(top,second,art);}
+     uint color=top.color;
+     bool partner=second.valid && second.t2;
      if((top.semi && partner) || (top.t1 && effect==1 && partner))color=blend(color,second.color,alpha&31,(alpha>>8)&31);
      else if(top.t1 && effect==2)color=brightness(color,half_at(84)&31,true);
      else if(top.t1 && effect==3)color=brightness(color,half_at(84)&31,false);
@@ -328,14 +436,15 @@ index 31a2ad1..ff18cf7 100644
 +        color=blend(tinted,color,panel_opacity,16-panel_opacity);
 +    }
      output_color(color);
++    if(open_art)result.a=0.0;
  }
  )GLSL";
 diff --git a/src/runtime/xbr_shader.h b/src/runtime/xbr_shader.h
 new file mode 100644
-index 0000000..87f8af1
+index 0000000..bc9d84f
 --- /dev/null
 +++ b/src/runtime/xbr_shader.h
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,201 @@
 +/*
 +   Hyllian's xBR-lv2 Shader
 +   
@@ -367,7 +476,9 @@ index 0000000..87f8af1
 +#define XBR_EQ_THRESHOLD 15.0
 +#define lv2_cf 2.0
 +uniform sampler2D source_plane;
-+uniform int factor;
++uniform int factor, portraits, fade;
++uniform sampler2D portrait0, portrait1;
++uniform ivec2 portrait_at0, portrait_at1;
 +vec3 px_at(ivec2 p) {
 +    return texelFetch(source_plane,clamp(p,ivec2(0),textureSize(source_plane,0)-1),0).rgb;
 +}
@@ -426,6 +537,14 @@ index 0000000..87f8af1
 +{
 +      vec3 df = abs(c1 - c2);
 +      return df.r + df.g + df.b;
++}
++
++vec3 over(vec3 below,sampler2D art,ivec2 origin) {
++    ivec2 p=ivec2(gl_FragCoord.xy)-origin*factor;
++    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,textureSize(art,0))))return below;
++    vec4 c=texelFetch(art,p,0);
++    c.rgb=fade>=0 ? mix(c.rgb,vec3(1.0),float(fade)/16.0) : mix(c.rgb,vec3(0.0),float(-fade)/16.0);
++    return mix(below,c.rgb,c.a);
 +}
 +
 +void main()
@@ -520,6 +639,10 @@ index 0000000..87f8af1
 +    
 +    vec3 res = mix(res1, res2, step(c_df(E, res1), c_df(E, res2)));
 +
++    if(portraits>0 && texelFetch(source_plane,at,0).a<0.5) {
++        if(portraits>1)res=over(res,portrait1,portrait_at1);
++        res=over(res,portrait0,portrait_at0);
++    }
 +    result=vec4(res,1.0);
 +}
 +)GLSL";
