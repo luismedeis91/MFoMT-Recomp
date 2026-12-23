@@ -21,13 +21,18 @@ using namespace gbarecomp;
 
 struct Setting { const char* key; int value; };
 Setting settings[] = {{"ctl.mouse", 1}, {"ctl.always_run", 0}, {"ctl.wasd", 0}, {"ctl.right_stick", 1},
-                      {"ctl.turbo", 6}, {"ctl.all_pads", 1}, {"ctl.rumble", 50}, {"ctl.icons", 1}};
-enum { kMouse, kAlwaysRun, kWasd, kRightStick, kTurbo, kAllPads, kRumble, kIcons };
+                      {"ctl.turbo", 6}, {"ctl.all_pads", 1}, {"ctl.rumble", 50}, {"ctl.icons", 1},
+                      {"img.filter", 1}, {"img.panel", 12}, {"img.panel_tint", 0}};
+enum { kMouse, kAlwaysRun, kWasd, kRightStick, kTurbo, kAllPads, kRumble, kIcons, kFilter, kPanel, kPanelTint };
 
 const char* const kStick[] = {"Desligado", "Trocar item e ferramenta", "Andar"};
 const char* const kIconModes[] = {"Desligado", "Ao conectar ou trocar", "Sempre"};
 const char* const kTurboNames[] = {"15 por segundo", "10 por segundo", "7 por segundo", "5 por segundo"};
 const int kTurboFrames[] = {4, 6, 8, 12};
+const char* const kFilters[] = {"Pixels originais", "Suave (xBR)"};
+const char* const kPanels[] = {"Xadrez original", "50%", "75%", "88%", "Solida"};
+const int kPanelLevels[] = {0, 8, 12, 14, 16};
+const char* const kTints[] = {"Original", "Branco", "Papel", "Azul", "Rosa", "Verde"};
 const RecompRuntimeUiItem items[] = {
     {"ctl.mouse", "Controles", "Mouse", "Segurar o botao esquerdo anda ate o cursor; clique = A, direito = B, roda = trocar ferramenta (Shift = item).",
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
@@ -41,9 +46,17 @@ const RecompRuntimeUiItem items[] = {
      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
     {"ctl.rumble", "Controles", "Vibracao", "Vibra quando uma acao gasta energia.", RECOMP_RUNTIME_UI_INT, 0, 100, 25, nullptr, 0, nullptr},
     {"ctl.icons", "Controles", "Icones do controle", "Mostra o controle em uso e o que cada botao faz.", RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, kIconModes, 3, nullptr},
+    {"img.filter", "Imagem", "Filtro", "Contornos suaves ou os pixels do GBA. O suave desliga o Movimento fluido.",
+     RECOMP_RUNTIME_UI_CHOICE, 0, 1, 1, kFilters, 2, nullptr},
+    {"img.panel", "Imagem", "Caixa de texto", "Quanto o fundo da caixa cobre o cenario.",
+     RECOMP_RUNTIME_UI_CHOICE, 0, 16, 1, kPanels, 5, kPanelLevels},
+    {"img.panel_tint", "Imagem", "Cor da caixa", "Vale quando a caixa nao esta no xadrez original.",
+     RECOMP_RUNTIME_UI_CHOICE, 0, 5, 1, kTints, 6, nullptr},
 };
 
 int value(int i) { return settings[i].value; }
+
+void apply_image() { pixels::apply(value(kFilter), value(kPanel), value(kPanelTint)); }
 
 std::string config_path() { return base_dir() + "controles.ini"; }
 
@@ -68,6 +81,7 @@ int ui_set(const char* key, int v) {
     for (auto& s : settings) {
         if (std::strcmp(s.key, key)) continue;
         s.value = v;
+        apply_image();
         if (FILE* f = std::fopen(config_path().c_str(), "w")) {
             for (const auto& each : settings) std::fprintf(f, "%s = %d\n", each.key, each.value);
             std::fclose(f);
@@ -283,6 +297,7 @@ void rumble() {
 void configure(gbarecomp::RunOptions& o) {
     SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, (base_dir() + "gamecontrollerdb.txt").c_str());
     load_settings();
+    apply_image();
     o.input_frame = frame;
     o.ui_extra_items = items;
     o.ui_extra_item_count = std::size(items);

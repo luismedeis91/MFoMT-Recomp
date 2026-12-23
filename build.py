@@ -107,7 +107,7 @@ def package(a, target):
         except OSError:
             shutil.copy2(s, d)
 
-    for f in (src / exe, *src.glob('gbarecomp-hqx.*'), src / 'game.toml', ROOT / 'LEIA-ME.txt'):
+    for f in (src / exe, src / 'game.toml', ROOT / 'LEIA-ME.txt'):
         link(f, out / f.name)
     for d in ('assets', 'third-party'):
         shutil.copytree(src / d, out / d, dirs_exist_ok=True)

@@ -28,6 +28,7 @@ void configure(gbarecomp::RunOptions& opts);
 int native_left();
 }
 namespace pixels {
+void apply(int filter, int panel_opacity, int panel_tint);
 void configure(gbarecomp::RunOptions& opts);
 }
 namespace legend {

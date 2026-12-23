@@ -24,7 +24,9 @@ TELA CHEIA
 
 IMAGEM
   Settings: proporcao 16:10, 16:9, 21:9 ou adaptavel, tela cheia, scanlines, cores.
-  Mods: movimento fluido na taxa do monitor e suavizacao HQx.
+  Esc, secao Imagem (vale na hora): filtro suave xBR ou pixels originais,
+  transparencia da caixa de texto (ou o xadrez do GBA) e cor da caixa.
+  Mods: movimento fluido na taxa do monitor. So aparece com os pixels originais.
 
 JOGABILIDADE (Mods, tudo desligado de inicio)
   Velocidade do relogio, gasto de energia, gasto de fadiga, dinheiro minimo.

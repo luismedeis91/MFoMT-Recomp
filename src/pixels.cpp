@@ -11,8 +11,7 @@
 #include <vector>
 
 #include "game.h"
-#include "hq2x_filter.h"
-#include "mod_runtime.h"
+#include "hd_gpu_renderer.h"
 
 namespace mfomt::pixels {
 namespace {
@@ -66,14 +65,13 @@ gbarecomp::ModRomDataResult load_graphics(std::uint8_t* rom, std::size_t size, c
     return gbarecomp::ModRomDataResult::Prepared;
 }
 
-GBA_MOD_CONSTRUCTOR(register_pixels) {
-    gba_mod_register_reset_callback([] { gbarecomp::set_hqx_scale(0); });
-    gba_mod_register_activation_plugin("mfomt.hqx", [] {
-        const char* v = gba_mod_option_value("mfomt.pixels", "hqx", "factor");
-        gbarecomp::set_hqx_scale(v ? std::atoi(v) : 0);
-    });
-}
 }  // namespace
+
+void apply(int filter, int panel_opacity, int panel_tint) {
+    gbarecomp::g_native_xbr = filter ? 4 : 0;
+    gbarecomp::g_native_panel_opacity = panel_opacity;
+    gbarecomp::g_native_panel_tint = panel_tint;
+}
 
 void configure(gbarecomp::RunOptions& o) { o.prepare_mod_rom_data = load_graphics; }
 

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(MFoMTRecomp VERSION 0.0.1 LANGUAGES C CXX)
 set(GBARECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/gbarecomp" CACHE PATH "Motor")
-set(GBARECOMP_ENABLE_HQ2X ON CACHE BOOL "" FORCE)
+set(GBARECOMP_ENABLE_HQ2X OFF CACHE BOOL "" FORCE)
 include("${GBARECOMP_ROOT}/cmake/GbaGame.cmake")
 gbarecomp_add_game(MFoMTRecomp
     CONFIG game.toml
@@ -15,4 +15,3 @@ if(GBARECOMP_STATIC_RELEASE AND TARGET SDL2::SDL2-static)
 else()
     target_link_libraries(MFoMTRecomp PRIVATE SDL2::SDL2)
 endif()
-gbarecomp_stage_hq2x(MFoMTRecomp)
