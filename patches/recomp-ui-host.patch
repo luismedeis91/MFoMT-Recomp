@@ -1,0 +1,125 @@
+diff --git a/src/common/backends/imgui/launcher_imgui.cpp b/src/common/backends/imgui/launcher_imgui.cpp
+index aadb0d4..06324df 100644
+--- a/src/common/backends/imgui/launcher_imgui.cpp
++++ b/src/common/backends/imgui/launcher_imgui.cpp
+@@ -46,6 +46,9 @@
+ #include "launcher_sdlcompat.h"   // pulls the right SDL header + event shim
+ 
+ #include "imgui.h"
++#if __has_include("pad_icons.h")
++#include "pad_icons.h"
++#endif
+ #include "consoles/ps2/ps2_background.hpp"
+ #include "consoles/gamecube/gamecube_background.hpp"
+ #include "launcher_nav.h"
+@@ -5176,6 +5179,48 @@ static const LauncherTexture& player_pad_art(const LauncherModel* m, int pad_sea
+     return has_swap_art ? (digital ? g_pad_digital : g_pad_analog) : g_pad;
+ }
+ 
++#if __has_include("pad_icons.h")
++struct PadIconCanvas {
++    ImDrawList* list = ImGui::GetWindowDrawList();
++    static ImU32 tone(pad_icons::Color c) { return IM_COL32(c.r, c.g, c.b, c.a); }
++    void rect(float x, float y, float w, float h, float r, pad_icons::Color c) { list->AddRectFilled({x, y}, {x + w, y + h}, tone(c), r); }
++    void circle(float x, float y, float r, pad_icons::Color c) { list->AddCircleFilled({x, y}, r, tone(c)); }
++    void ring(float x, float y, float r, float t, pad_icons::Color c) { list->AddCircle({x, y}, r, tone(c), 0, t); }
++    void line(float a, float b, float x, float y, float t, pad_icons::Color c) { list->AddLine({a, b}, {x, y}, tone(c), t); }
++    float text_width(const char* t, float size) { return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, t).x; }
++    void text(float x, float y, float size, pad_icons::Color c, const char* t) {
++        list->AddText(ImGui::GetFont(), size, {x - text_width(t, size) / 2, y - size / 2}, tone(c), t);
++    }
++};
++#endif
++
++// Live gamepad selected for a player, or null (keyboard, none, unplugged).
++static SDL_GameController* player_live_pad(const LauncherModel* m, int p) {
++    if (m->s.player_src[p] != 2) return nullptr;
++    for (int i = 0; i < g_pad_count; ++i)
++        if (std::strcmp(g_pads[i].guid, m->s.player_gamepad_guid[p]) == 0)
++            return SDL_GameControllerFromInstanceID((SDL_JoystickID)g_pads[i].id);
++    return nullptr;
++}
++
++// Picture of the device actually in the player's hands.
++static bool draw_player_device(const LauncherModel* m, int p, float box_w, float box_h, float avail_w) {
++#if __has_include("pad_icons.h")
++    SDL_GameController* pad = player_live_pad(m, p);
++    if (!pad && m->s.player_src[p] != 1) return false;
++    const float s = std::min(px(box_w) / 120.0f, px(box_h) / 80.0f);
++    const ImVec2 at = ImGui::GetCursorScreenPos();
++    PadIconCanvas canvas;
++    pad_icons::device(canvas, pad ? pad_icons::family_of(pad) : pad_icons::Family::Keyboard,
++                      at.x + (avail_w - 120 * s) / 2, at.y, s, pad);
++    ImGui::Dummy(ImVec2(avail_w, px(box_h)));
++    return true;
++#else
++    (void)m; (void)p; (void)box_w; (void)box_h; (void)avail_w;
++    return false;
++#endif
++}
++
+ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w) {
+     char id[24];  snprintf(id, sizeof(id), "player%d", p);
+     char eb[40];
+@@ -5202,7 +5247,7 @@ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w
+         // box's spare width.
+         const auto& art=player_pad_art(m,p);
+         show_pad_art=!(m->system_media_title && !art.id);
+-        if(show_pad_art)image_fit_centered(art,120,78,inner);
++        if(show_pad_art && !draw_player_device(m,p,120,78,inner))image_fit_centered(art,120,78,inner);
+     }
+     if(show_pad_art)ImGui::Dummy(ImVec2(0, px(6)));
+ 
+@@ -5409,14 +5454,14 @@ static void draw_player_card(LauncherModel* m, const LauncherTheme& th, int p, f
+         const float art_w = px(132.0f), art_gap = px(18.0f);
+         const ImVec2 at = ImGui::GetCursorPos();
+         if (handheld) draw_handheld_stack(*device, p, art_w);
+-        else image_fit_centered(player_pad_art(m, p), 132, 86, art_w);
++        else if (!draw_player_device(m, p, 132, 86, art_w)) image_fit_centered(player_pad_art(m, p), 132, 86, art_w);
+         art_bottom = at.y + px(handheld ? kHandheldStackHeight : 86.0f);
+         ImGui::SetCursorPos(ImVec2(at.x + art_w + art_gap, at.y));
+         cw = inner - art_w - art_gap;
+         ImGui::BeginGroup();
+     } else {
+         if (handheld) draw_handheld_stack(*device, p, inner);
+-        else image_fit_centered(player_pad_art(m, p), 120, 78, inner);
++        else if (!draw_player_device(m, p, 120, 78, inner)) image_fit_centered(player_pad_art(m, p), 120, 78, inner);
+         ImGui::Dummy(ImVec2(0, px(6)));
+     }
+ 
+@@ -7345,7 +7390,7 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
+     // With nothing chosen a PlayStation build runs its own OpenBIOS, when it
+     // holds one. A build that holds none has nothing selected.
+     const char* bp = has_pick ? m->s.bios_path
+-                              : (is_gba ? ui_text("Retail GBA BIOS required")
++                              : (is_gba ? "Not needed (built in)"
+                                         : (launcher_model_bundled_bios_offered(m)
+                                                ? "OpenBIOS" : "(none selected)"));
+     char elided[192]; elide_left(bp, avail, elided, sizeof(elided));
+@@ -9514,10 +9559,25 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
+                         : (slot ? m->pad_binds_alt[p][b] : m->pad_binds[p][b]);
+                     if (!pl[0]) pl="(unbound)";
+                     if (cap_pad) ImGui::PushStyleColor(ImGuiCol_Button, col(th.accent));
+-                    if (ImGui::Button(cap_pad ? "[ press a button... ]" : pl, ImVec2(chip_w, 0))) {
++#if __has_include("pad_icons.h")
++                    SDL_GameController* icon_pad = cap_pad || pl[0]=='(' ? nullptr : player_live_pad(m, p);
++#else
++                    SDL_GameController* icon_pad = nullptr;
++#endif
++                    if (ImGui::Button(cap_pad ? "[ press a button... ]" : icon_pad ? "##icon" : pl, ImVec2(chip_w, 0))) {
+                         launcher_model_begin_pad_capture(m, b);
+                         m->capture_slot=slot;
+                     }
++#if __has_include("pad_icons.h")
++                    if (icon_pad) {
++                        PadIconCanvas canvas;
++                        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
++                        const auto family = pad_icons::family_of(icon_pad);
++                        const float h = (hi.y - lo.y) * 0.82f;
++                        pad_icons::button(canvas, family, pl,
++                            (lo.x + hi.x - pad_icons::button_width(canvas, family, pl, h)) / 2, (lo.y + hi.y - h) / 2, h);
++                    }
++#endif
+                     if (ImGui::IsItemHovered() && gba_pad_alternates)
+                         ImGui::SetTooltip("%s binding. Both inputs can be used independently.",slot?"Alternate":"Primary");
+                     if (cap_pad) ImGui::PopStyleColor();

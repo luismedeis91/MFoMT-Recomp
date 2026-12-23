@@ -1,0 +1,120 @@
+[game]
+name           = "Harvest Moon: More Friends of Mineral Town"
+short_name     = "mfomt"
+default_region = "usa"
+
+[program]
+name              = "Harvest Moon: More Friends of Mineral Town (USA)"
+id                = "MFOMT"
+load_address      = 0x08000000
+size              = 0x01000000
+entry_pc          = 0x08000000
+static_resume_all = true
+codegen_shards    = 128
+aot_scan_start    = 0x080000C0
+aot_scan_end      = 0x080F0B60
+
+[identity]
+sha1 = "3aa4d46cbbf152e440942acd5f5d37ddc7b05e1d"
+md5  = "fcbf93f8859d8500319e0d80a8c02150"
+
+[rom]
+path = "rom/mfomt_us.gba"
+sha1 = "3aa4d46cbbf152e440942acd5f5d37ddc7b05e1d"
+
+[bios]
+path = "gba_bios.bin"
+sha1 = "300c20df6731a33952ded8c436f7f186d25d3492"
+
+[save]
+type = "sram"
+size = 32768
+
+[runtime]
+window_title = "MFoMT Recomp"
+
+[video]
+screen = "raw"
+
+[[code_copy]]
+runtime_start = 0x03000490
+source_start  = 0x089D907C
+size          = 0x00000848
+name          = "iwram_blob"
+note          = "crt0 copia por DMA3; limites lidos do pool literal do crt0"
+
+[[code_copy]]
+runtime_start = 0x03000000
+source_start  = 0x080D9250
+size          = 0x00000400
+name          = "sound_main_ram"
+note          = "m4aSoundInit copia com CpuSet 0x04000100; literais em 0x080D9ECC"
+
+[[extra_func]]
+addr = 0x030004DC
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000714
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x0300085C
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000958
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000A1C
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000A54
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000B20
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000C08
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[extra_func]]
+addr = 0x03000C2C
+mode = "arm"
+note = "rotina ARM na IWRAM"
+
+[[mod_function_hook]]
+addr = 0x08017DB8
+mode = "thumb"
+
+[[mod_function_hook]]
+addr = 0x0801844C
+mode = "thumb"
+
+[[mod_function_hook]]
+addr = 0x0800EA84
+mode = "thumb"
+
+[[mod_function_hook]]
+addr = 0x0800EB08
+mode = "thumb"
+
+[[mod_function_hook]]
+addr = 0x030004DC
+mode = "arm"
+
+[[mod_function_hook]]
+addr = 0x03000A54
+mode = "arm"

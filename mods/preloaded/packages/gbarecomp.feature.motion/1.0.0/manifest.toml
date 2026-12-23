@@ -1,0 +1,55 @@
+format_version = 1
+id = "gbarecomp.feature.motion"
+version = "1.0.0"
+name = "Movimento fluido"
+author = "MFoMT Recomp"
+description = "Camera e personagens deslizam na taxa do monitor. O jogo continua em 60 passos por segundo."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "mfomt-us"
+rom_sha1 = "3aa4d46cbbf152e440942acd5f5d37ddc7b05e1d"
+
+[[feature]]
+id = "frame-rate"
+name = "Movimento fluido"
+description = "Interpola o movimento entre os quadros."
+group = "Graficos"
+default_enabled = false
+
+[[option]]
+feature = "frame-rate"
+id = "rate"
+label = "Taxa"
+type = "choice"
+default = "display"
+
+[[option.choice]]
+value = "display"
+label = "A do monitor"
+
+[[option.choice]]
+value = "60"
+label = "60 Hz"
+
+[[option.choice]]
+value = "120"
+label = "120 Hz"
+
+[[option.choice]]
+value = "144"
+label = "144 Hz"
+
+[[option.choice]]
+value = "165"
+label = "165 Hz"
+
+[[option.choice]]
+value = "240"
+label = "240 Hz"
+
+[[option.choice]]
+value = "360"
+label = "360 Hz"

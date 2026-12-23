@@ -1,0 +1,89 @@
+diff --git a/src/runtime/hd_gpu_renderer.cpp b/src/runtime/hd_gpu_renderer.cpp
+index a293cc4..cdc0f5c 100644
+--- a/src/runtime/hd_gpu_renderer.cpp
++++ b/src/runtime/hd_gpu_renderer.cpp
+@@ -607,6 +607,7 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
+ #endif
+     return s.output;
+ }
++int g_native_motion_hint[4]={};
+ #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
+ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+                                          const runtime::ColorLut* lut, unsigned scale_override,
+@@ -687,8 +688,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+                 if (!(camera_mask&(1u<<bg)) || !(line.dispcnt&(256u<<bg)) ||
+                     half(line.io,8+bg*2)!=half(prior->io,8+bg*2)) continue;
+                 const unsigned reg=16+bg*4;
+-                const int dx=((half(prior->io,reg)-half(line.io,reg)+256)&511)-256;
+-                const int dy=((half(prior->io,reg+2)-half(line.io,reg+2)+256)&511)-256;
++                const auto nearest=[](int delta,int now,int before) {
++                    // Scroll wraps every tile: pick the congruent step closest to the camera.
++                    int best=((delta+4)&7)-4,score=1<<30;
++                    for (int step=((delta&7)-16);step<=16;step+=8) {
++                        const int s=std::min(std::abs(step-now),std::abs(step-before))*64+std::abs(step);
++                        if (s<score) {score=s;best=step;}
++                    }
++                    return best;
++                };
++                const int dx=nearest(half(prior->io,reg)-half(line.io,reg),
++                    g_native_motion_hint[0],g_native_motion_hint[2]);
++                const int dy=nearest(half(prior->io,reg+2)-half(line.io,reg+2),
++                    g_native_motion_hint[1],g_native_motion_hint[3]);
+                 if (std::abs(dx)>12 || std::abs(dy)>12) {prior=nullptr;break;}
+                 meta(135)[bg]=dx;meta(136)[bg]=dy;
+             }
+diff --git a/src/runtime/host_window.cpp b/src/runtime/host_window.cpp
+index 0f50fd6..b8d4792 100644
+--- a/src/runtime/host_window.cpp
++++ b/src/runtime/host_window.cpp
+@@ -110,6 +110,9 @@ Java_org_gbarecomp_GbaNative_setDisplayDpi(JNIEnv*, jclass, jfloat xdpi, jfloat
+ #include <dwmapi.h>
+ #endif
+ 
++// Joystick the built-in mapping reads; title input hooks leave it alone.
++extern "C" int gbarecomp_primary_controller = -1;
++
+ namespace gbarecomp {
+ 
+ namespace {
+@@ -583,6 +586,7 @@ void close_game_controller(Backend* b) {
+     SDL_GameControllerClose(b->controller);
+     b->controller = nullptr;
+     b->controller_id = -1;
++    gbarecomp_primary_controller = -1;
+     b->controller_gyro = false;
+     b->controller_wheel = false;
+     b->pedal_gate = {};
+@@ -628,6 +632,7 @@ bool open_game_controller(Backend* b, int device_index) {
+     b->controller = controller;
+     SDL_Joystick* joystick = SDL_GameControllerGetJoystick(controller);
+     b->controller_id = joystick ? SDL_JoystickInstanceID(joystick) : -1;
++    gbarecomp_primary_controller = b->controller_id;
+     b->controller_wheel = ri_sdl_controller_is_wheel(controller) != 0;
+     b->pedal_gate = {};
+ #if defined(GBARECOMP_GBA_PAD_BINDS)
+@@ -3738,6 +3743,8 @@ HostWindow::Events HostWindow::pump() {
+             Uint16 mods = e.key.keysym.mod;
+             if (sym == SDLK_ESCAPE) {
+                 ev.quit = true;
++            } else if (sym == SDLK_F11) {
++                ev.toggle_fullscreen = true;
+             } else if (sym >= SDLK_F1 && sym <= SDLK_F9) {
+                 int slot = static_cast<int>(sym - SDLK_F1) + 1;
+                 if (mods & KMOD_SHIFT) ev.save_slot = slot;
+diff --git a/src/runtime/mod_function_hooks.cpp b/src/runtime/mod_function_hooks.cpp
+index 97c69d0..6a0016c 100644
+--- a/src/runtime/mod_function_hooks.cpp
++++ b/src/runtime/mod_function_hooks.cpp
+@@ -86,7 +86,10 @@ extern "C" int gba_mod_function_entry(uint32_t addr, int thumb,
+         // A decline is observational: speculative callback writes cannot leak
+         // into a later hook or the original guest body.
+         const ArmCpuState before = *cpu;
+-        if (hook.callback(pc, mode, cpu)) {
++        const int result = hook.callback(pc, mode, cpu);
++        // 2 = run the original body with the arguments the callback edited.
++        if (result == 2) continue;
++        if (result) {
+             g_hits.fetch_add(1, std::memory_order_relaxed);
+             return 1;
+         }

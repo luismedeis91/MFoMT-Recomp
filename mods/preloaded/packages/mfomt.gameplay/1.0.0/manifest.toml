@@ -1,0 +1,161 @@
+format_version = 1
+id = "mfomt.gameplay"
+version = "1.0.0"
+name = "Jogabilidade"
+author = "MFoMT Recomp"
+description = "Ajustes opcionais de ritmo e dificuldade. Tudo vem desligado."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "backup"
+
+[[target]]
+game_id = "mfomt-us"
+rom_sha1 = "3aa4d46cbbf152e440942acd5f5d37ddc7b05e1d"
+
+[[feature]]
+id = "clock"
+name = "Velocidade do relogio"
+description = "Muda a velocidade com que o dia passa."
+group = "Jogabilidade"
+default_enabled = false
+
+[[option]]
+feature = "clock"
+id = "speed"
+label = "Velocidade"
+type = "choice"
+default = "50"
+
+[[option.choice]]
+value = "0"
+label = "Parado"
+
+[[option.choice]]
+value = "25"
+label = "25%"
+
+[[option.choice]]
+value = "50"
+label = "50%"
+
+[[option.choice]]
+value = "75"
+label = "75%"
+
+[[option.choice]]
+value = "150"
+label = "150%"
+
+[[option.choice]]
+value = "200"
+label = "200%"
+
+[[option.choice]]
+value = "400"
+label = "400%"
+
+[[plugin]]
+feature = "clock"
+id = "mfomt.clock"
+
+[[feature]]
+id = "stamina"
+name = "Gasto de energia"
+description = "Muda quanto cada acao cansa."
+group = "Jogabilidade"
+default_enabled = false
+
+[[option]]
+feature = "stamina"
+id = "cost"
+label = "Gasto"
+type = "choice"
+default = "50"
+
+[[option.choice]]
+value = "0"
+label = "Nenhum"
+
+[[option.choice]]
+value = "25"
+label = "25%"
+
+[[option.choice]]
+value = "50"
+label = "50%"
+
+[[option.choice]]
+value = "200"
+label = "200%"
+
+[[plugin]]
+feature = "stamina"
+id = "mfomt.stamina"
+
+[[feature]]
+id = "fatigue"
+name = "Gasto de fadiga"
+description = "Muda quanto a fadiga sobe."
+group = "Jogabilidade"
+default_enabled = false
+
+[[option]]
+feature = "fatigue"
+id = "cost"
+label = "Gasto"
+type = "choice"
+default = "50"
+
+[[option.choice]]
+value = "0"
+label = "Nenhum"
+
+[[option.choice]]
+value = "25"
+label = "25%"
+
+[[option.choice]]
+value = "50"
+label = "50%"
+
+[[option.choice]]
+value = "200"
+label = "200%"
+
+[[plugin]]
+feature = "fatigue"
+id = "mfomt.fatigue"
+
+[[feature]]
+id = "money"
+name = "Dinheiro minimo"
+description = "Repoe o dinheiro sempre que ele cair abaixo do valor."
+group = "Jogabilidade"
+default_enabled = false
+
+[[option]]
+feature = "money"
+id = "floor"
+label = "Valor"
+type = "choice"
+default = "100000"
+
+[[option.choice]]
+value = "10000"
+label = "10.000 G"
+
+[[option.choice]]
+value = "100000"
+label = "100.000 G"
+
+[[option.choice]]
+value = "1000000"
+label = "1.000.000 G"
+
+[[option.choice]]
+value = "99999999"
+label = "99.999.999 G"
+
+[[plugin]]
+feature = "money"
+id = "mfomt.money"

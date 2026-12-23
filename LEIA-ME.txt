@@ -1,0 +1,42 @@
+HARVEST MOON: MORE FRIENDS OF MINERAL TOWN - VERSAO PARA PC
+
+COMO ABRIR
+  Linux: ./MFoMTRecomp      Windows: MFoMTRecomp.exe
+  A ROM US original fica em rom/mfomt_us.gba. Tambem da pra escolher em
+  "Browse For ROM". Nao precisa de BIOS. O save fica ao lado da ROM.
+  Clique em PLAY.
+
+CONTROLES
+  Teclado: setas, X = A, Z = B, C = L, V = R, Enter = Start, Shift direito = Select
+  Mouse: segurar o esquerdo anda ate o cursor, clique = A, direito = B,
+         meio = Start, roda = trocar ferramenta, Shift + roda = trocar item
+  Controle: Xbox, PlayStation, Switch e genericos, varios ao mesmo tempo
+         analogico direito = trocar ferramenta (lados) e item (cima/baixo)
+         X e Y repetem A e B enquanto segurados (no teclado, T e Y)
+  Remapear: launcher, Configure.
+  Correr sempre, WASD, turbo, vibracao e mouse: menu dentro do jogo
+  (Select + Start no controle, Esc no teclado), secao Controles.
+  Controle desconhecido: ponha um gamecontrollerdb.txt ao lado do executavel.
+
+TELA CHEIA
+  F11 a qualquer momento, ou Settings, Fullscreen, pra ja abrir assim.
+  Com a proporcao adaptavel o jogo preenche o monitor.
+
+IMAGEM
+  Settings: proporcao 16:10, 16:9, 21:9 ou adaptavel, tela cheia, scanlines, cores.
+  Mods: movimento fluido na taxa do monitor e suavizacao HQx.
+
+JOGABILIDADE (Mods, tudo desligado de inicio)
+  Velocidade do relogio, gasto de energia, gasto de fadiga, dinheiro minimo.
+
+ATALHOS
+  F1 a F9 carrega estado, Shift + F1 a F9 salva, Tab acelera, F mostra FPS,
+  F11 ou Alt + Enter tela cheia, 1 volta no tempo.
+
+EDITAR GRAFICOS (na pasta do projeto, precisa de Python com Pillow)
+  python3 tools/gfx.py exportar          gera graficos/ com 4165 sprites e os mapas em PNG
+  python3 tools/gfx.py montar            gera graficos.ips so com o que mudou
+  Ponha o .ips numa pasta graficos/ ao lado do executavel. Tire pra voltar ao original.
+
+Projeto de fa, sem fins lucrativos. Feito com gbarecomp (PolyForm Noncommercial).
+A ROM e sua: nao distribua a pasta rom/ junto.
