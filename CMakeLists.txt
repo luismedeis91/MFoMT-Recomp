@@ -17,3 +17,8 @@ if(GBARECOMP_STATIC_RELEASE AND TARGET SDL2::SDL2-static)
 else()
     target_link_libraries(MFoMTRecomp PRIVATE SDL2::SDL2)
 endif()
+# Font of the launcher, next to the ones of recomp-ui.
+add_custom_command(TARGET MFoMTRecomp POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/DotGothic16-Regular.ttf
+    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/DotGothic16-OFL.txt
+    ${CMAKE_CURRENT_BINARY_DIR}/assets/fonts/)

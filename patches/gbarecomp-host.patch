@@ -1,49 +1,72 @@
 diff --git a/src/runtime/hd2d_shader.h b/src/runtime/hd2d_shader.h
 new file mode 100644
-index 0000000..e375f45
+index 0000000..1562a87
 --- /dev/null
 +++ b/src/runtime/hd2d_shader.h
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,205 @@
 +#pragma once
-+// Diorama lighting for tile games drawn from an oblique view. `scene_plane` is
-+// the frame without interface: alpha holds the sprite index (0..127) or 1.0.
-+// `height_plane` (R: height above the base line, G: 0 ground, 0.5 object, 1 sprite)
-+// rebuilds depth: a pixel at row y with height h stands on row y+h.
++// Draws the map view of a tile game between two of its steps, with optional light.
++// stage_shader.h has the tilted camera. `scene_plane` is the view without interface: alpha holds the sprite index
++// (0..127) or 1.0. `plate_plane` is the same view without sprites. The *_art planes are their smoothed versions. `height_plane` (R: height above the
++// base line, G: 0 ground, 0.5 object) rebuilds depth: a pixel at row y with height h stands
++// on row y+h. The map and each group of sprites slide on their own.
++inline constexpr int hd2d_groups=64;
 +inline constexpr const char* hd2d_common=R"GLSL(
-+uniform sampler2D scene_plane, height_plane, shadow_plane, soft_plane, glow_plane, art_plane, full_plane, text_plane, search_plane, ground_plane;
++#define GROUPS 64
++uniform sampler2D scene_plane, height_plane, shadow_plane, soft_plane, glow_plane, art_plane, full_plane, text_plane;
++uniform sampler2D plate_plane, plate_art;
 +uniform usampler2D map_plane;
 +uniform ivec2 native_size, target_size, map_origin;
 +uniform int feet[128];
-+uniform int pass_id, diorama, crisp, fade, portraits;
++uniform int pass_id, lit, crisp, fade, portraits;
++uniform int group_count;
++uniform ivec4 group_box[GROUPS], group_info[GROUPS];  // x0 y0 x1 y1, first last foot
++uniform vec2 slide[GROUPS+1];                         // 0 is the map, then each group
 +uniform vec3 sun_color, ambient_color;
 +uniform vec4 sun;       // xy: ground step toward the light per unit of height, z: shadow strength, w: night
 +uniform vec4 lens;      // x: focus row, y: blur, z: glow, w: vignette
 +uniform vec4 camera;    // x: sin, y: cos of the pitch, z: distance, w: magnification
 +uniform float camera_shift;
-+const int tallest=136;
++const int tallest=176;
 +uniform ivec2 portrait_at0, portrait_at1;
 +uniform sampler2D portrait0, portrait1;
-+bool borrowed=false,buried=false;
 +vec2 frame() { return vec2(native_size); }
 +ivec2 inside(ivec2 p) { return clamp(p,ivec2(0),native_size-1); }
-+// x: height, y: class (0 ground, 1 object, 2 sprite)
++// x: height, y: class (0 ground, 1 object)
 +ivec2 height_at(ivec2 p) {
 +    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,native_size)))return ivec2(0);
 +    vec2 v=texelFetch(height_plane,p,0).rg;
 +    return ivec2(int(v.x*255.0+0.5),int(v.y*2.0+0.5));
 +}
++int code_at(ivec2 n) {
++    if(any(lessThan(n,ivec2(0))) || any(greaterThanEqual(n,native_size)))return 255;
++    return int(texelFetch(scene_plane,n,0).a*255.0+0.5);
++}
++int member(int g,ivec2 n) {
++    int c=code_at(n);
++    return c>=group_info[g].x && c<group_info[g].y ? 1 : 0;
++}
++// Shadow of the sprites on a ground point, in shown coordinates. The height of the
++// ray over each foot line is known, so each group takes one lookup.
++float people_shadow(vec2 at) {
++    float dark=0.0;
++    for(int g=0;g<group_count;++g) {
++        int foot=group_info[g].z;
++        float t=(at.y-float(foot)-slide[g+1].y)/-sun.y;
++        if(foot==0 || t<1.0 || t>float(foot-group_box[g].y)+1.0)continue;
++        vec2 p=vec2(at.x+sun.x*t-slide[g+1].x,float(foot)-t);
++        if(p.x<float(group_box[g].x)-1.0 || p.x>float(group_box[g].z)+1.0)continue;
++        vec2 f=fract(p-0.5);ivec2 o=ivec2(floor(p-0.5));
++        vec4 m=vec4(member(g,o),member(g,o+ivec2(1,0)),member(g,o+ivec2(0,1)),member(g,o+ivec2(1,1)));
++        dark=max(dark,mix(mix(m.x,m.y,f.x),mix(m.z,m.w,f.x),f.y));
++    }
++    return dark;
++}
 +)GLSL";
 +
 +inline constexpr const char* hd2d_fragment_source=R"GLSL(
 +void height_pass() {
-+    ivec2 p=ivec2(gl_FragCoord.xy);
-+    int code=int(texelFetch(scene_plane,p,0).a*255.0+0.5);
-+    if(code<128) {
-+        int foot=feet[code];
-+        result=foot<=p.y ? vec4(0.0,0.0,0.0,1.0) : vec4(float(min(foot-1-p.y,255))/255.0,1.0,0.0,1.0);
-+        return;
-+    }
-+    ivec2 m=p+map_origin,size=textureSize(map_plane,0);
++    ivec2 m=ivec2(gl_FragCoord.xy)+map_origin,size=textureSize(map_plane,0);
 +    int h=any(lessThan(m,ivec2(0))) || any(greaterThanEqual(m,size)) ? 0 : int(texelFetch(map_plane,m,0).r);
 +    result=h==0 ? vec4(0.0,0.0,0.0,1.0) : vec4(float(h-1)/255.0,0.5,0.0,1.0);
 +}
@@ -67,34 +90,56 @@ index 0000000..e375f45
 +    }
 +    result=vec4(own.y==0 ? dark : dark*0.55,contact,0.0,1.0);
 +}
-+// Samples lie on native texels: half a texel in, in either plane size.
-+vec3 art(vec2 p) {
-+    ivec2 n=inside(ivec2(floor(p)));
-+    if(buried) {
-+        vec3 below=texelFetch(ground_plane,n,0).rgb;
-+        if(any(greaterThan(below,vec3(0.0))))return below;  // the game leaves some ground empty
++// Color of a sprite group at a point of its own picture. The smoothed picture rounds
++// corners across pixels, so an edge belongs to the sprite only where it changed the plate.
++bool person(int g,vec2 p,out vec3 c) {
++    c=vec3(0.0);
++    if(any(lessThan(p,vec2(group_box[g].xy)-1.0)) || any(greaterThan(p,vec2(group_box[g].zw)+1.0)))return false;
++    ivec2 n=ivec2(floor(p));
++    if(crisp!=0) {
++        c=texelFetch(scene_plane,inside(n),0).rgb;
++        return member(g,n)==1;
 +    }
-+    if(crisp!=0 || borrowed || height_at(n).y==2)return texelFetch(scene_plane,n,0).rgb;
-+    return texture(art_plane,p/frame()).rgb;
++    ivec2 o=ivec2(floor(p-0.5));
++    int near=member(g,o)+member(g,o+ivec2(1,0))+member(g,o+ivec2(0,1))+member(g,o+ivec2(1,1));
++    if(near==0)return false;
++    c=texture(art_plane,p/frame()).rgb;
++    return near==4 || distance(c,texture(plate_art,p/frame()).rgb)>0.04;
 +}
-+vec3 shade(vec3 c,vec2 p) {
-+    ivec2 h=buried ? ivec2(0) : height_at(ivec2(floor(p)));
++vec2 map_shadow(vec2 p) {
 +    vec2 s=vec2(0.0),texel=0.5/frame();
 +    for(int i=0;i<4;++i)s+=texture(shadow_plane,p/frame()+(vec2(float(i&1),float(i>>1))*1.5-0.75)*texel).rg;
-+    s*=0.25;
++    return s*0.25;
++}
++vec3 shade(vec3 c,vec2 p,ivec2 h) {
++    if(lit==0)return c;
++    vec2 s=map_shadow(p);
++    if(h.y==0)s.x=max(s.x,people_shadow(p+slide[0]));
 +    c*=c;                                       // light adds up in linear space
-+    float lit=1.0-s.x*sun.z;
 +    float rise=h.y==0 ? 0.0 : clamp(float(h.x)/56.0,0.0,1.0);
-+    float form=h.y==0 ? 1.0-0.30*s.y : h.y==1 ? mix(0.84,1.16,rise) : mix(0.94,1.10,clamp(float(h.x)/24.0,0.0,1.0));
-+    vec3 light=ambient_color+sun_color*lit*form;
++    float form=h.y==0 ? 1.0-0.30*s.y : mix(0.84,1.16,rise);
++    vec3 light=ambient_color+sun_color*(1.0-s.x*sun.z)*form;
 +    // Night keeps window and lamp colors: warm bright pixels carry their own light.
 +    float lamp=smoothstep(0.30,0.75,c.r)*smoothstep(0.05,0.35,c.r-c.b)*sun.w*float(h.y==1);
 +    c*=mix(light,vec3(1.45,1.2,0.85),lamp);
 +    return sqrt(max(c,vec3(0.0)));
 +}
++// A character takes the light of the place where it stands, evenly from head to foot.
++vec3 shade_person(vec3 c,int g,vec2 p) {
++    if(lit==0)return c;
++    int foot=group_info[g].z;
++    float row=foot==0 ? p.y : float(foot)+1.5,middle=0.5*float(group_box[g].x+group_box[g].z);
++    float dark=map_shadow(vec2(middle,row)+slide[g+1]-slide[0]).x*sun.z*0.35;
++    c*=c;
++    return sqrt(c*(ambient_color+sun_color*(1.0-dark)));
++}
 +void main_soft() {
 +    vec2 p=(vec2(ivec2(gl_FragCoord.xy))+0.5)*frame()/vec2(target_size);
-+    result=vec4(shade(texelFetch(scene_plane,inside(ivec2(p)),0).rgb,p),1.0);
++    ivec2 n=inside(ivec2(p));
++    vec3 c=texelFetch(scene_plane,n,0).rgb;
++    for(int g=0;g<group_count;++g)
++        if(member(g,n)==1){result=vec4(shade_person(c,g,p),1.0);return;}
++    result=vec4(shade(c,p,height_at(n)),1.0);
 +}
 +void blur(ivec2 way,int radius,float sigma,bool bright) {
 +    vec2 size=vec2(textureSize(soft_plane,0));vec3 sum=vec3(0.0);float total=0.0;
@@ -110,50 +155,21 @@ index 0000000..e375f45
 +    }
 +    result=vec4(sum/total,1.0);
 +}
-+// Tilted camera at `camera.z` from the frame center. The ground recedes, while each
-+// object stays upright and facing the lens on the depth of the row it stands on.
-+vec2 lens_point(vec2 q) {
-+    return vec2(q.x-frame().x*0.5,frame().y*0.5-q.y+camera_shift)/camera.w;
++vec3 plate(vec2 p) {
++    ivec2 n=inside(ivec2(floor(p)));
++    return crisp!=0 ? texelFetch(plate_plane,n,0).rgb : texture(plate_art,p/frame()).rgb;
 +}
-+float depth_of(float row) { return 1.0-camera.y*(row-frame().y*0.5)/camera.z; }
-+// Source position if the object standing just above `line` covers this point. Else x is -1.
-+vec2 standing(vec2 s,int line) {
-+    float depth=depth_of(float(line));
-+    float h=s.y*depth+camera.x*(float(line)-frame().y*0.5);
-+    if(h<0.0 || h>=float(tallest))return vec2(-1.0);
-+    vec2 p=vec2(frame().x*0.5+s.x*depth,float(line)-h);
-+    ivec2 n=ivec2(floor(p)),k=height_at(n);
-+    return k.y!=0 && n.y+k.x+1==line ? p : vec2(-1.0);
-+}
-+float ground_row(vec2 s) {
-+    return frame().y*0.5-s.y/(camera.x-s.y*camera.y/camera.z);
-+}
-+// Searched once per native pixel. The picture only retries the rows found around it.
-+void search_pass() {
-+    vec2 s=lens_point(gl_FragCoord.xy*frame()/vec2(target_size));
-+    int last=int(floor(ground_row(s))),line=min(last+tallest+38,native_size.y+40);
-+    for(int i=0;i<tallest+38 && line>last;++i,--line)
-+        if(standing(s,line).x>=0.0){result=vec4(float(line+1)/255.0,0.0,0.0,1.0);return;}
-+    result=vec4(0.0,0.0,0.0,1.0);
-+}
-+vec3 project(vec2 q) {
-+    vec2 s=lens_point(q);
-+    ivec2 size=textureSize(search_plane,0),center=ivec2(floor(q));
-+    int best=-1;vec2 found=vec2(0.0);
-+    for(int i=0;i<9;++i) {
-+        int line=int(texelFetch(search_plane,clamp(center+ivec2(i%3-1,i/3-1),ivec2(0),size-1),0).r*255.0+0.5)-1;
-+        if(line<=best)continue;
-+        vec2 p=standing(s,line);
-+        if(p.x>=0.0){best=line;found=p;}
-+    }
-+    if(best>=0)return vec3(found,float(best));
-+    float row=ground_row(s);
-+    vec2 ground=vec2(frame().x*0.5+s.x*depth_of(row),row);
-+    // Ground that the flat picture hides comes from the ground layer alone.
-+    ivec2 n=ivec2(floor(ground));
-+    buried=height_at(n).y!=0;
-+    borrowed=height_at(n+ivec2(1,0)).y+height_at(n-ivec2(1,0)).y+height_at(n+ivec2(0,1)).y+height_at(n-ivec2(0,1)).y!=0;
-+    return vec3(ground,row);
++struct Seen { vec3 color; vec2 at; float row; };   // lit color, source position, shown row
++Seen flat_view(vec2 q) {
++    vec2 p=q-slide[0];
++    ivec2 h=height_at(ivec2(floor(p)));
++    Seen seen=Seen(plate(p),p,floor(q.y)+float(h.x));
++    int who=-1,foot=-1;vec3 c;
++    for(int g=0;g<group_count;++g)
++        if(group_info[g].z>=foot && person(g,q-slide[g+1],c)){who=g;foot=group_info[g].z;seen.color=c;}
++    if(who<0)seen.color=shade(seen.color,p,h);
++    else {seen.at=q-slide[who+1];seen.color=shade_person(seen.color,who,seen.at);seen.row=max(float(foot),q.y);}
++    return seen;
 +}
 +vec3 over(vec3 below,sampler2D image,ivec2 origin) {
 +    ivec2 p=ivec2(gl_FragCoord.xy)-origin*(target_size.x/native_size.x);
@@ -166,19 +182,16 @@ index 0000000..e375f45
 +    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size);
 +    int code=int(texelFetch(full_plane,inside(ivec2(q)),0).a*255.0+0.5);
 +    if(code>=192 && code<208){result=vec4(crisp!=0 ? texelFetch(full_plane,inside(ivec2(q)),0).rgb : texture(text_plane,q/frame()).rgb,1.0);return;}
-+    vec3 where=diorama!=0 ? project(q) : vec3(q,floor(q.y)+float(height_at(ivec2(q)).x));
-+    vec2 p=where.xy;
-+    vec3 c;
-+    if(any(lessThan(p,vec2(0.0))) || any(greaterThanEqual(p,frame())))c=vec3(0.0);
-+    else {
-+        c=shade(art(p),p);
-+        float far=(lens.x-where.z)/frame().y;
++    Seen seen=flat_view(q);
++    vec3 c=seen.color;
++    if(lit!=0) {
++        float far=(lens.x-seen.row)/frame().y;
 +        float soft=clamp(max(far-0.22,(-far-0.30)*0.8)*3.2,0.0,1.0)*lens.y;
-+        if(!buried)c=mix(c,texture(soft_plane,p/frame()).rgb,soft);
-+        c+=texture(glow_plane,p/frame()).rgb*lens.z;
++        c=mix(c,texture(soft_plane,seen.at/frame()).rgb,soft);
++        c+=texture(glow_plane,seen.at/frame()).rgb*lens.z;
 +    }
 +    vec2 v=q/frame()-0.5;
-+    c*=1.0-lens.w*smoothstep(0.18,0.62,dot(v,v)*1.6);
++    if(lit!=0)c*=1.0-lens.w*smoothstep(0.18,0.62,dot(v,v)*1.6);
 +    if(code==0 && portraits>0) {
 +        if(portraits>1)c=over(c,portrait1,portrait_at1);
 +        c=over(c,portrait0,portrait_at0);
@@ -193,15 +206,20 @@ index 0000000..e375f45
 +    else if(pass_id==4)blur(ivec2(0,1),5,2.2,false);
 +    else if(pass_id==5)blur(ivec2(2,0),14,6.0,true);
 +    else if(pass_id==6)blur(ivec2(0,1),14,6.0,false);
-+    else if(pass_id==7)search_pass();
 +    else final_pass();
 +}
 +)GLSL";
 diff --git a/src/runtime/hd_gpu_renderer.cpp b/src/runtime/hd_gpu_renderer.cpp
-index a293cc4..9b07cf7 100644
+index a293cc4..4c82739 100644
 --- a/src/runtime/hd_gpu_renderer.cpp
 +++ b/src/runtime/hd_gpu_renderer.cpp
-@@ -7,11 +7,14 @@
+@@ -2,16 +2,21 @@
+ #include "color_lut.h"
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <climits>
+ #include <cstdio>
  #include <cstdlib>
  #include <cstring>
  #include <iterator>
@@ -213,30 +231,37 @@ index a293cc4..9b07cf7 100644
  #include "native_gpu_shader.h"
 +#include "xbr_shader.h"
 +#include "hd2d_shader.h"
++#include "stage_shader.h"
  #endif
  
  #if defined(GBARECOMP_HAVE_SDL2) && !defined(GBARECOMP_WEB_HOST)
-@@ -210,6 +213,9 @@ void main() {
+@@ -210,9 +215,14 @@ void main() {
      X(void,UseProgram,(GLuint)) X(void,DeleteProgram,(GLuint)) \
      X(GLint,GetUniformLocation,(GLuint,const GLchar*)) \
      X(void,Uniform1i,(GLint,GLint)) X(void,Uniform2i,(GLint,GLint,GLint)) \
 +    X(void,Uniform1f,(GLint,GLfloat)) X(void,Uniform3f,(GLint,GLfloat,GLfloat,GLfloat)) \
 +    X(void,Uniform4f,(GLint,GLfloat,GLfloat,GLfloat,GLfloat)) \
-+    X(void,Uniform1iv,(GLint,GLsizei,const GLint*)) \
++    X(void,Uniform1iv,(GLint,GLsizei,const GLint*)) X(void,Uniform4iv,(GLint,GLsizei,const GLint*)) \
++    X(void,Uniform2fv,(GLint,GLsizei,const GLfloat*)) \
      X(void,GenVertexArrays,(GLsizei,GLuint*)) X(void,DeleteVertexArrays,(GLsizei,const GLuint*)) \
      X(void,BindVertexArray,(GLuint)) X(void,BindBuffer,(GLenum,GLuint)) \
-     X(void,DrawArrays,(GLenum,GLint,GLsizei))
-@@ -243,7 +249,8 @@ struct Gl {
+-    X(void,DrawArrays,(GLenum,GLint,GLsizei))
++    X(void,DrawArrays,(GLenum,GLint,GLsizei)) \
++    X(void,BlendFuncSeparate,(GLenum,GLenum,GLenum,GLenum))
+ #if defined(__ANDROID__)
+ #define DESKTOP_GL_FUNCTIONS(X)
+ #else
+@@ -243,7 +253,8 @@ struct Gl {
  struct State {
      Gl& g;
      GLint program{},active{},vao{},unpack_buffer{},viewport[4]{},scissor[4]{};
 -    GLint textures[7]{},unpack[6]{};
-+    static constexpr unsigned units=13;
++    static constexpr unsigned units=16;
 +    GLint textures[units]{},unpack[6]{};
      GLboolean mask[4]{},enabled[8]{};
      static constexpr GLenum switches[]={GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_STENCIL_TEST,
          GL_CULL_FACE,GL_DITHER,
-@@ -264,7 +271,7 @@ struct State {
+@@ -264,7 +275,7 @@ struct State {
          g.GetBooleanv(GL_COLOR_WRITEMASK,mask);
          for(unsigned i=0;i<std::size(switches);++i)enabled[i]=g.IsEnabled(switches[i]);
          for(unsigned i=0;i<std::size(stores);++i)g.GetIntegerv(stores[i],&unpack[i]);
@@ -245,7 +270,7 @@ index a293cc4..9b07cf7 100644
          g.BindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
          g.PixelStorei(GL_UNPACK_ALIGNMENT,1);g.PixelStorei(GL_UNPACK_ROW_LENGTH,0);
          g.PixelStorei(GL_UNPACK_SKIP_PIXELS,0);g.PixelStorei(GL_UNPACK_SKIP_ROWS,0);
-@@ -278,7 +285,7 @@ struct State {
+@@ -278,7 +289,7 @@ struct State {
          g.UseProgram(GLuint(program));g.BindVertexArray(GLuint(vao));
          g.BindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack_buffer));
          for(unsigned i=0;i<std::size(stores);++i)g.PixelStorei(stores[i],unpack[i]);
@@ -254,13 +279,27 @@ index a293cc4..9b07cf7 100644
          g.ActiveTexture(GLenum(active));g.Viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
          g.Scissor(scissor[0],scissor[1],scissor[2],scissor[3]);g.ColorMask(mask[0],mask[1],mask[2],mask[3]);
          for(unsigned i=0;i<std::size(switches);++i){if(enabled[i])g.Enable(switches[i]);else g.Disable(switches[i]);}
-@@ -301,6 +308,17 @@ struct HdGpuRenderer::Impl {
+@@ -301,6 +312,31 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
      GLuint native_program{};
      GLuint native_grading_program{};
 +    GLuint xbr_program{};
-+    struct Target { SDL_Texture* texture{}; unsigned w{},h{}; } xbr_output[2],light[9];
-+    Target scene,ground;
++    struct Target { SDL_Texture* texture{}; unsigned w{},h{}; } xbr_output[4],light[9];
++    Target scene,plate;
++    // The stage of the tilted camera: the whole map, redrawn in blocks when its tiles change.
++    struct Stage {
++        static constexpr int block=64;              // map pixels
++        static constexpr unsigned passes=8;
++        Target flat[2],art[2],shade,pass[passes];   // art: drawn map, floor
++        std::vector<uint64_t> drawn,shaded;
++        GLuint world_program=0,program=0,mote_program=0,tiles=0,plants=0,feet=0,heights=0;
++        const uint16_t* of=nullptr;
++        unsigned version=~0u;int w=0,h=0;
++        uint64_t art_hash[3][1024]{},color_hash[16]{};
++        GLint colors[256]{};
++        uint64_t steps=0;
++    } stage;
++    bool layers_ready=false;
 +    GLuint light_program{},map_texture{};
 +    NativeDiorama map;
 +    bool map_on=false;
@@ -272,7 +311,7 @@ index a293cc4..9b07cf7 100644
      SDL_Texture* native_graded{};
      SDL_Texture* native_windows{};
      unsigned native_window_height{};
-@@ -333,11 +351,19 @@ struct HdGpuRenderer::Impl {
+@@ -333,11 +369,23 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
              if(native_program)gl.DeleteProgram(native_program);
              if(native_grading_program)gl.DeleteProgram(native_grading_program);
@@ -280,6 +319,8 @@ index a293cc4..9b07cf7 100644
 +            if(portrait_textures[0])gl.DeleteTextures(2,portrait_textures);
 +            if(light_program)gl.DeleteProgram(light_program);
 +            if(map_texture)gl.DeleteTextures(1,&map_texture);
++            for(GLuint q:{stage.world_program,stage.program,stage.mote_program})if(q)gl.DeleteProgram(q);
++            for(GLuint t:{stage.tiles,stage.plants,stage.feet,stage.heights})if(t)gl.DeleteTextures(1,&t);
  #endif
          }
          if(output)SDL_DestroyTexture(output);
@@ -288,14 +329,33 @@ index a293cc4..9b07cf7 100644
 +        for(auto& t:xbr_output)if(t.texture)SDL_DestroyTexture(t.texture);
 +        for(auto& t:light)if(t.texture)SDL_DestroyTexture(t.texture);
 +        if(scene.texture)SDL_DestroyTexture(scene.texture);
-+        if(ground.texture)SDL_DestroyTexture(ground.texture);
++        for(auto* t:{&stage.flat[0],&stage.flat[1],&stage.art[0],&stage.art[1],&stage.shade})if(t->texture)SDL_DestroyTexture(t->texture);
++        for(auto& t:stage.pass)if(t.texture)SDL_DestroyTexture(t.texture);
++        if(plate.texture)SDL_DestroyTexture(plate.texture);
          if(native_windows)SDL_DestroyTexture(native_windows);
  #endif
          if(frames)std::fprintf(stderr,"hd_gpu: frames=%llu surface_uploads=%llu\n",
-@@ -348,6 +374,64 @@ struct HdGpuRenderer::Impl {
+@@ -348,6 +396,118 @@ struct HdGpuRenderer::Impl {
              (unsigned long long)native_draw_calls);
  #endif
      }
++    struct Box { int x0,y0,x1,y1; };
++    bool smooth(SDL_Texture* source,Target& output,unsigned factor,int part,int portrait_total,const std::vector<Box>& boxes);
++    GLuint link(const char* vertex_text,const char* fragment_text,const char* name) {
++        const auto vertex=shader(GL_VERTEX_SHADER,vertex_text),fragment=shader(GL_FRAGMENT_SHADER,fragment_text);
++        GLint linked=0;GLuint made=0;
++        if(vertex && fragment) {
++            made=gl.CreateProgram();gl.AttachShader(made,vertex);gl.AttachShader(made,fragment);
++            gl.bind_fragment_output(made);gl.LinkProgram(made);gl.GetProgramiv(made,GL_LINK_STATUS,&linked);
++            if(!linked){char log[4096]{};gl.GetProgramInfoLog(made,sizeof(log),nullptr,log);
++                std::fprintf(stderr,"native_gpu: %s link unavailable: %s\n",name,log);gl.DeleteProgram(made);made=0;}
++        }
++        if(vertex)gl.DeleteShader(vertex);
++        if(fragment)gl.DeleteShader(fragment);
++        return made;
++    }
++    bool draw_world();
++    SDL_Texture* film(unsigned previous_weight);
 +    bool target(Target& t,unsigned w,unsigned h) {
 +        if(t.texture && t.w==w && t.h==h)return true;
 +        if(w>max_texture || h>max_texture)return false;
@@ -331,66 +391,105 @@ index a293cc4..9b07cf7 100644
 +        }
 +        return last ? std::pair{first,last} : std::pair{0,0};
 +    }
-+    void find_feet(const uint8_t* vram,const uint8_t* oam,const gba::GbaNativeDrawFrame::RowPolicy& policy) {
++    // Touching sprites of one palette are one character. It stands on its lowest drawn row.
++    struct Group {
++        int first,last,palette,foot;
++        int x0,y0,x1,y1;        // drawn rows only
++        int left,top,right,bottom;  // hardware boxes, steady while the picture changes
++        float dx=0,dy=0;        // back to the previous step
++    };
++    std::vector<Group> groups,older;
++    const void* groups_of=nullptr;
++    int map_dx=0,map_dy=0;
++    void find_groups(const uint8_t* vram,const uint8_t* oam,const gba::GbaNativeDrawFrame::RowPolicy& policy) {
 +        static constexpr int size[13][2]={{8,8},{16,16},{32,32},{64,64},{16,8},{32,8},{32,16},{64,32},{8,16},{8,32},{16,32},{32,64}};
 +        std::fill(std::begin(feet),std::end(feet),0);
-+        int first=-1,x0=0,y0=0,x1=0,y1=0,palette=0;
-+        auto close=[&](int end){for(int i=first;first>=0 && i<end;++i)feet[i]=y1-y0<=8 ? 0 : y1;first=-1;};
++        groups.clear();
 +        const int last=std::clamp(map.sprite_last,0,128);
 +        for(int i=std::clamp(map.sprite_first,0,128);i<last;++i) {
 +            const auto* o=oam+i*8;const int shape=o[1]>>6;
 +            if(shape==3 || (o[1]&3)==2)continue;
 +            const auto& placed=policy.objects[i];
 +            const int bank=o[5]>>4,wide=(o[1]&3)==3 ? 2 : 1;
-+            const int w=size[shape*4+(o[3]>>6)][0]*wide;int h=size[shape*4+(o[3]>>6)][1]*wide;
++            const int w=size[shape*4+(o[3]>>6)][0]*wide,h=size[shape*4+(o[3]>>6)][1]*wide;
 +            const auto rows=o[1]&1 ? std::pair{0,h} : drawn_rows(vram,o,w,h);
 +            if(!rows.second)continue;
-+            const int x=placed.captured ? placed.x : ((o[2]|(o[3]&1)<<8)^256)-256;
-+            const int y=(placed.captured ? placed.y : o[0]>=160 ? o[0]-256 : o[0])+rows.first;
-+            h=rows.second-rows.first;
-+            if(first>=0 && bank==palette && x<=x1 && x+w>=x0 && y<=y1 && y+h>=y0) {
-+                x0=std::min(x0,x);y0=std::min(y0,y);x1=std::max(x1,x+w);y1=std::max(y1,y+h);
-+            } else {close(i);first=i;x0=x;y0=y;x1=x+w;y1=y+h;palette=bank;}
++            const int x=(placed.captured ? placed.x : ((o[2]|(o[3]&1)<<8)^256)-256)+int(policy.native_left);
++            const int y=placed.captured ? placed.y : o[0]>=160 ? o[0]-256 : o[0];
++            const int y0=y+rows.first,y1=y+rows.second;
++            if(!groups.empty()) {
++                auto& g=groups.back();
++                if((bank==g.palette && x<=g.x1 && x+w>=g.x0 && y0<=g.y1 && y1>=g.y0) || groups.size()==unsigned(hd2d_groups)) {
++                    g.last=i+1;
++                    g.x0=std::min(g.x0,x);g.y0=std::min(g.y0,y0);g.x1=std::max(g.x1,x+w);g.y1=std::max(g.y1,y1);
++                    g.left=std::min(g.left,x);g.top=std::min(g.top,y);g.right=std::max(g.right,x+w);g.bottom=std::max(g.bottom,y+h);
++                    continue;
++                }
++            }
++            groups.push_back({i,i+1,bank,0,x,y0,x+w,y1,x,y,x+w,y+h});
 +        }
-+        close(last);
++        for(auto& g:groups) {
++            g.foot=g.y1-g.y0<=8 ? 0 : g.y1;
++            for(int i=g.first;i<g.last;++i)feet[i]=g.foot;
++        }
++    }
++    // What each group moved since the previous step. Without a match it goes with the map.
++    void match_groups() {
++        std::vector<bool> used(older.size());
++        for(auto& g:groups) {
++            g.dx=float(map_dx);g.dy=float(map_dy);
++            int best=-1,score=1<<30;
++            for(unsigned i=0;i<older.size();++i) {
++                const auto& o=older[i];
++                if(used[i] || o.palette!=g.palette || std::abs((o.right-o.left)-(g.right-g.left))>16 ||
++                   std::abs((o.bottom-o.top)-(g.bottom-g.top))>16)continue;
++                const int dx=(o.left+o.right-g.left-g.right)/2,dy=o.bottom-g.bottom;
++                if(std::abs(dx)>12 || std::abs(dy)>12)continue;
++                const int away=std::min(std::abs(dx)+std::abs(dy),std::abs(dx-map_dx)+std::abs(dy-map_dy));
++                if(away<score){score=away;best=int(i);g.dx=float(dx);g.dy=float(dy);}
++            }
++            if(best>=0)used[best]=true;
++        }
 +    }
      GLuint shader(GLenum type,const char* source) {
          // Version/precision/output declarations vary by host API; hardware
          // primitives and grading retain one shader body on every platform.
-@@ -607,6 +691,10 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
+@@ -607,6 +767,21 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
  #endif
      return s.output;
  }
 +int g_native_motion_hint[4]={};
++bool g_native_lit=false;
++const char* g_native_scene_file=nullptr;
++// Scroll wraps every tile: pick the congruent step closest to the camera.
++static int scroll_step(int delta,int now,int before) {
++    int best=((delta+4)&7)-4,score=1<<30;
++    for (int step=((delta&7)-16);step<=16;step+=8) {
++        const int s=std::min(std::abs(step-now),std::abs(step-before))*64+std::abs(step);
++        if (s<score) {score=s;best=step;}
++    }
++    return best;
++}
 +int g_native_panel_opacity=0,g_native_panel_tint=0,g_native_xbr=0;
 +int (*g_native_portraits)(const uint8_t*,const uint8_t*,const uint8_t*,NativePortrait*,int)=nullptr;
-+bool (*g_native_diorama)(const uint8_t*,const uint8_t*,NativeDiorama*)=nullptr;
++bool (*g_native_diorama)(const uint8_t*,const uint8_t*,const uint8_t*,NativeDiorama*)=nullptr;
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                                           const runtime::ColorLut* lut, unsigned scale_override,
-@@ -687,8 +775,19 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -687,8 +862,10 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  if (!(camera_mask&(1u<<bg)) || !(line.dispcnt&(256u<<bg)) ||
                      half(line.io,8+bg*2)!=half(prior->io,8+bg*2)) continue;
                  const unsigned reg=16+bg*4;
 -                const int dx=((half(prior->io,reg)-half(line.io,reg)+256)&511)-256;
 -                const int dy=((half(prior->io,reg+2)-half(line.io,reg+2)+256)&511)-256;
-+                const auto nearest=[](int delta,int now,int before) {
-+                    // Scroll wraps every tile: pick the congruent step closest to the camera.
-+                    int best=((delta+4)&7)-4,score=1<<30;
-+                    for (int step=((delta&7)-16);step<=16;step+=8) {
-+                        const int s=std::min(std::abs(step-now),std::abs(step-before))*64+std::abs(step);
-+                        if (s<score) {score=s;best=step;}
-+                    }
-+                    return best;
-+                };
-+                const int dx=nearest(half(prior->io,reg)-half(line.io,reg),
++                const int dx=scroll_step(half(prior->io,reg)-half(line.io,reg),
 +                    g_native_motion_hint[0],g_native_motion_hint[2]);
-+                const int dy=nearest(half(prior->io,reg+2)-half(line.io,reg+2),
++                const int dy=scroll_step(half(prior->io,reg+2)-half(line.io,reg+2),
 +                    g_native_motion_hint[1],g_native_motion_hint[3]);
                  if (std::abs(dx)>12 || std::abs(dy)>12) {prior=nullptr;break;}
                  meta(135)[bg]=dx;meta(136)[bg]=dy;
              }
-@@ -865,6 +964,36 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -865,6 +1042,76 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
              meta(133)[i]=int(a.high_resolution)|(int(a.filter)<<1)|(int(a.high_resolution_filter)<<2);
          }
      }
@@ -419,38 +518,78 @@ index a293cc4..9b07cf7 100644
 +    if(g_native_diorama && scale==1 && portraits_allowed && !expand && !frame.geometry().top &&
 +       (middle.dispcnt&0x87)==0 && middle.policy.native_left<=view_width) {
 +        s.map=NativeDiorama{};
-+        s.map_on=g_native_diorama(validation_memory.data(),middle.io.data(),&s.map);
-+        if(s.map_on)s.find_feet(validation_memory.data(),middle.oam.data(),middle.policy);
++        s.map_on=g_native_diorama(validation_memory.data(),middle.io.data(),middle.palette.data(),&s.map);
++        s.map_on=s.map_on && (s.map.lit || camera_mask);
++        if(!s.map.lit)s.map.tilted=false;
++        if(s.map_on) {
++            const auto* before=previous ? &previous->lines()[view_height/2] : nullptr;
++            const bool follows=before && s.groups_of==previous && before->dispcnt==middle.dispcnt;
++            s.older=follows ? std::move(s.groups) : std::vector<Impl::Group>{};
++            s.find_groups(validation_memory.data(),middle.oam.data(),middle.policy);
++            s.map_dx=s.map_dy=0;
++            if(follows) {
++                const auto half=[](const auto& bytes,unsigned i){return int(bytes[i])|(int(bytes[i+1])<<8);};
++                for(unsigned bg=1;bg<4;++bg) {
++                    if(!(camera_mask&(1u<<bg)) || !(middle.dispcnt&(256u<<bg)))continue;
++                    const unsigned reg=16+bg*4;
++                    s.map_dx=scroll_step(half(before->io,reg)-half(middle.io,reg),g_native_motion_hint[0],g_native_motion_hint[2]);
++                    s.map_dy=scroll_step(half(before->io,reg+2)-half(middle.io,reg+2),g_native_motion_hint[1],g_native_motion_hint[3]);
++                }
++                // The screen shows the scroll move against the picture.
++                if(std::abs(s.map_dx)>12 || std::abs(s.map_dy)>12)s.map_dx=s.map_dy=0;
++                else {s.map_dx=-s.map_dx;s.map_dy=-s.map_dy;s.match_groups();}
++            }
++            s.groups_of=&frame;s.layers_ready=false;++s.stage.steps;
++            if(s.map.tilted) {
++                const auto* vram=validation_memory.data();
++                const auto mix=[](uint64_t h,uint64_t v){h=(h^v)*0x9E3779B97F4A7C15ull;return h^(h>>29);};
++                for(int layer=0;layer<3;++layer)for(int t=0;t<1024;++t) {
++                    const size_t at=size_t(s.map.bases[layer])+size_t(t)*32;
++                    uint64_t h=1,v[4]{};
++                    if(at+32<=0x10000)std::memcpy(v,vram+at,32);
++                    for(uint64_t x:v)h=mix(h,x);
++                    s.stage.art_hash[layer][t]=h;
++                }
++                for(int i=0;i<256;++i)s.stage.colors[i]=int(middle.palette[i*2]|middle.palette[i*2+1]<<8)&0x7FFF;
++                for(int b=0;b<16;++b) {
++                    uint64_t h=2;
++                    for(int i=0;i<16;++i)h=mix(h,uint64_t(s.stage.colors[b*16+i]));
++                    s.stage.color_hash[b]=h;
++                }
++            }
++        }
 +    }
++    if(!s.map_on)s.groups_of=nullptr;
++    if(previous && (s.map_on || g_native_xbr))previous=nullptr;  // drawn whole, slid later
 +    if(s.map_on && !s.target(s.scene,width,height))return nullptr;
-+    if(s.map_on && s.map.tilted && !s.target(s.ground,width,height))return nullptr;
++    if(s.map_on && !s.target(s.plate,width,height))return nullptr;
      if(!s.output || s.requested_w!=width || s.requested_h!=height) {
          auto* replacement=SDL_CreateTexture(s.renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,width,height);
          if(!replacement)return nullptr;
-@@ -882,8 +1011,8 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -882,8 +1129,8 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
      }
      auto* old=SDL_GetRenderTarget(s.renderer);
      bool good=true;
 -    for(unsigned pass=0;pass<2 && good;++pass) {
 -        if(SDL_SetRenderTarget(s.renderer,pass==0?s.native_windows:s.output)!=0 ||
-+    for(unsigned pass=0;pass<(!s.map_on ? 2u : s.map.tilted ? 4u : 3u) && good;++pass) {
-+        if(SDL_SetRenderTarget(s.renderer,pass==0?s.native_windows:pass==1?s.output:pass==2?s.scene.texture:s.ground.texture)!=0 ||
++    for(unsigned pass=0;pass<(s.map_on ? 4u : 2u) && good;++pass) {
++        if(SDL_SetRenderTarget(s.renderer,pass==0?s.native_windows:pass==1?s.output:pass==2?s.scene.texture:s.plate.texture)!=0 ||
             SDL_RenderFlush(s.renderer)!=0 || SDL_GL_GetCurrentContext()!=s.context){good=false;break;}
          {
              State restore(s.gl);
-@@ -927,6 +1056,11 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -927,6 +1174,11 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  uniform("vram_plane",0);uniform("raster_plane",1);uniform("policy_plane",2);uniform("metadata",3);
                  uniform("window_plane",4);uniform("grading",6);uniform("graded",0);uniform("scale",scale);
                  uniform("previous_weight",previous ? int(previous_weight) : 0);
 +                uniform("panel_opacity",g_native_panel_opacity);uniform("panel_tint",g_native_panel_tint);
-+                uniform("layer_mode",s.map_on ? int(pass) : 0);
++                uniform("layer_mode",!s.map_on ? 0 : pass==3 ? 4 : int(pass));
 +                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"map_sprites"),s.map.sprite_first,s.map.sprite_last);
 +                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_a"),int(art_objects[0]),int(art_objects[1]));
 +                s.gl.Uniform2i(s.gl.GetUniformLocation(s.native_program,"portrait_b"),int(art_objects[2]),int(art_objects[3]));
                  uniform("view_width",view_width);uniform("window_pass",pass==0?1:0);
                  s.gl.Viewport(0,0,pass==0?240:width,pass==0?view_height:height);s.gl.Enable(GL_SCISSOR_TEST);
                  for(const auto& line:frame.lines()) {
-@@ -943,7 +1077,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -943,7 +1195,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                      const unsigned y=unsigned(line.native_y+int(frame.geometry().top)),row_scale=pass==0?1:scale;
                      s.gl.Scissor(0,y*row_scale,pass==0?240:width,row_scale);s.gl.DrawArrays(GL_TRIANGLES,0,3);++s.native_draw_calls;
                  }
@@ -459,18 +598,14 @@ index a293cc4..9b07cf7 100644
                  const auto error=s.gl.GetError();
                  if(error!=GL_NO_ERROR){std::fprintf(stderr,"native_gpu: render GL error=0x%x; required GPU frame failed\n",unsigned(error));good=false;}
              }
-@@ -1006,6 +1140,149 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
+@@ -1006,6 +1258,401 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
      if(!good){s.native_failed=true;return nullptr;}
      s.last_output=s.native_graded;return s.native_graded;
  }
-+SDL_Texture* HdGpuRenderer::xbr(SDL_Texture* source,unsigned factor,unsigned slot) {
-+    if(!impl_ || impl_->failed || impl_->native_failed || !source || !factor || slot>1)return nullptr;
-+    auto& s=*impl_;
-+    const unsigned w=s.width*factor,h=s.height*factor;
-+    auto& output=s.xbr_output[slot];
-+    if(!s.target(output,w,h))return nullptr;
++bool HdGpuRenderer::Impl::smooth(SDL_Texture* source,Target& output,unsigned factor,int part,int portrait_total,const std::vector<Box>& boxes) {
++    auto& s=*this;
 +    auto* old=SDL_GetRenderTarget(s.renderer);
-+    if(SDL_SetRenderTarget(s.renderer,output.texture)!=0)return nullptr;
++    if(SDL_SetRenderTarget(s.renderer,output.texture)!=0)return false;
 +    bool good=SDL_RenderFlush(s.renderer)==0 && SDL_GL_GetCurrentContext()==s.context;
 +    if(good) {
 +        State restore(s.gl);
@@ -495,8 +630,8 @@ index a293cc4..9b07cf7 100644
 +            s.gl.UseProgram(s.xbr_program);s.gl.BindVertexArray(s.vao);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"source_plane"),0);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"factor"),int(factor));
-+            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"part"),s.map_on && slot==0 ? 1 : 0);
-+            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"portraits"),s.map_on ? 0 : s.portrait_count);
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"part"),part);
++            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"portraits"),portrait_total);
 +            s.gl.Uniform1i(s.gl.GetUniformLocation(s.xbr_program,"fade"),s.fade);
 +            for(int i=0;i<2;++i) {
 +                const std::string n=std::to_string(i);
@@ -504,32 +639,263 @@ index a293cc4..9b07cf7 100644
 +                if(s.upload_portrait(i+1,i))
 +                    s.gl.Uniform2i(s.gl.GetUniformLocation(s.xbr_program,("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
 +            }
-+            s.gl.Viewport(0,0,w,h);s.gl.Enable(GL_SCISSOR_TEST);s.gl.Scissor(0,0,w,h);
-+            s.gl.DrawArrays(GL_TRIANGLES,0,3);good=s.gl.GetError()==GL_NO_ERROR;
++            s.gl.Viewport(0,0,int(output.w),int(output.h));s.gl.Enable(GL_SCISSOR_TEST);
++            const int w=int(output.w/factor),h=int(output.h/factor);
++            for(auto b:boxes) {
++                b={std::clamp(b.x0,0,w),std::clamp(b.y0,0,h),std::clamp(b.x1,0,w),std::clamp(b.y1,0,h)};
++                if(b.x0>=b.x1 || b.y0>=b.y1)continue;
++                s.gl.Scissor(b.x0*int(factor),b.y0*int(factor),(b.x1-b.x0)*int(factor),(b.y1-b.y0)*int(factor));
++                s.gl.DrawArrays(GL_TRIANGLES,0,3);
++            }
++            good=s.gl.GetError()==GL_NO_ERROR;
 +            s.gl.ActiveTexture(GL_TEXTURE0);SDL_GL_UnbindTexture(source);
 +        }
 +    }
 +    if(SDL_SetRenderTarget(s.renderer,old)!=0)good=false;
-+    return good ? output.texture : nullptr;
++    return good;
++}
++SDL_Texture* HdGpuRenderer::xbr(SDL_Texture* source,unsigned factor,unsigned slot,bool people_only) {
++    if(!impl_ || impl_->failed || impl_->native_failed || !source || !factor || slot>3)return nullptr;
++    auto& s=*impl_;
++    auto& output=s.xbr_output[slot];
++    if(!s.target(output,s.width*factor,s.height*factor))return nullptr;
++    // Away from the sprites this picture is equal to the scene, which is already filtered.
++    if(people_only && !s.map.tilted) {
++        auto* old=SDL_GetRenderTarget(s.renderer);
++        const bool copied=SDL_SetRenderTarget(s.renderer,output.texture)==0 && SDL_RenderCopy(s.renderer,s.xbr_output[1].texture,nullptr,nullptr)==0;
++        if(SDL_SetRenderTarget(s.renderer,old)!=0 || !copied)return nullptr;
++    }
++    constexpr int reach=3;  // the filter reads this far
++    std::vector<Impl::Box> boxes;
++    if(people_only)for(const auto& g:s.groups)boxes.push_back({g.x0-reach,g.y0-reach,g.x1+reach,g.y1+reach});
++    else boxes.push_back({0,0,int(s.width),int(s.height)});
++    return s.smooth(source,output,factor,s.map_on && slot==0 ? 1 : 0,s.map_on ? 0 : s.portrait_count,boxes) ? output.texture : nullptr;
++}
++// Keeps the drawn map, its floor and its shadows up to date around the camera.
++bool HdGpuRenderer::Impl::draw_world() {
++    auto& g=stage;
++    constexpr int B=Stage::block,T=B/8;
++    const int columns=map.map_w/8,rows=map.map_h/8,across=(map.map_w+B-1)/B,down=(map.map_h+B-1)/B;
++    const unsigned w=unsigned(map.map_w),h=unsigned(map.map_h);
++    const bool art=g_native_xbr==4;
++    if(!w || !h || !map.tiles || !map.plants || !map.feet || w*4>max_texture || h*4>max_texture)return false;
++    if(g.w!=map.map_w || g.h!=map.map_h || g.of!=map.tiles) {
++        g.w=map.map_w;g.h=map.map_h;g.of=map.tiles;g.version=~0u;
++        g.drawn.assign(size_t(across)*down,0);g.shaded.assign(size_t(across)*down,0);
++    }
++    for(int i=0;i<2;++i)if(!target(g.flat[i],w,h) || (art && !target(g.art[i],w*4,h*4)))return false;
++    if(!target(g.shade,w,h))return false;
++    const auto mix=[](uint64_t a,uint64_t v){a=(a^v)*0x9E3779B97F4A7C15ull;return a^(a>>29);};
++    // What the camera can see, and a margin for the walk.
++    const int bx0=std::max(0,(map.map_x-150)/B),bx1=std::min(across-1,(map.map_x+int(width)+150)/B);
++    const int by0=std::max(0,(map.map_y-250)/B),by1=std::min(down-1,(map.map_y+int(height)+170)/B);
++    const uint64_t light=mix(mix(mix(3,uint64_t(int64_t(map.sun[0]*20))),uint64_t(int64_t(map.sun[1]*20))),map.heights_version);
++    std::vector<Box> fresh,wide,shades;
++    std::vector<uint64_t> cells(size_t(columns)*rows);
++    std::vector<bool> known(cells.size());
++    const auto cell=[&](int x,int y) {
++        const size_t at=size_t(y)*columns+x;
++        if(known[at])return cells[at];
++        uint64_t v=art ? 5 : 6;
++        for(int layer=0;layer<3;++layer) {
++            const unsigned e=map.tiles[size_t(layer)*columns*rows+at];
++            v=mix(v,e);
++            if(e!=0xFFFF){v=mix(v,g.art_hash[layer][e&1023]);v=mix(v,g.color_hash[e>>12]);}
++        }
++        known[at]=true;return cells[at]=v;
++    };
++    for(int by=by0;by<=by1;++by)for(int bx=bx0;bx<=bx1;++bx) {
++        const size_t at=size_t(by)*across+bx;
++        uint64_t v=7;
++        for(int y=std::max(0,by*T-1);y<std::min(rows,by*T+T+1);++y)
++            for(int x=std::max(0,bx*T-1);x<std::min(columns,bx*T+T+1);++x)v=mix(v,cell(x,y));
++        if(v!=g.drawn[at]) {
++            g.drawn[at]=v;
++            fresh.push_back({bx*B,by*B,bx*B+B,by*B+B});
++            wide.push_back({bx*B-8,by*B-8,bx*B+B+8,by*B+B+8});
++        }
++        if(light!=g.shaded[at]){g.shaded[at]=light;shades.push_back({bx*B,by*B,bx*B+B,by*B+B});}
++    }
++    const bool moved=g.version!=map.heights_version;
++    if(fresh.empty() && shades.empty() && !moved)return true;
++    auto* old=SDL_GetRenderTarget(renderer);
++    bool good=true;
++    const auto integers=[&](unsigned unit,GLuint& texture,GLint internal,int iw,int ih,GLenum type,const void* data) {
++        if(!texture)gl.GenTextures(1,&texture);
++        bind(unit,texture);
++        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++        gl.TexImage2D(GL_TEXTURE_2D,0,internal,iw,ih,0,GL_RED_INTEGER,type,data);
++    };
++    for(int i=0;i<3 && good;++i) {
++        if(i<2 ? fresh.empty() : shades.empty() && !moved)continue;
++        auto& output=i<2 ? g.flat[i] : g.shade;
++        if(SDL_SetRenderTarget(renderer,output.texture)!=0 || SDL_RenderFlush(renderer)!=0 || SDL_GL_GetCurrentContext()!=context){good=false;break;}
++        State restore(gl);
++        gl.BindVertexArray(vao);gl.Viewport(0,0,int(w),int(h));gl.Enable(GL_SCISSOR_TEST);
++        if(i<2) {
++            if(!g.world_program)g.world_program=link(vertex_source,world_fragment_source,"map");
++            if(!g.world_program){good=false;break;}
++            const auto at=[&](const char* n){return gl.GetUniformLocation(g.world_program,n);};
++            gl.UseProgram(g.world_program);
++            bind(0,textures[0]);gl.Uniform1i(at("vram_plane"),0);
++            if(i==0)integers(1,g.tiles,GL_R16UI,columns,rows*3,GL_UNSIGNED_SHORT,map.tiles);else bind(1,g.tiles);
++            gl.Uniform1i(at("tile_map"),1);gl.Uniform1iv(at("colors"),256,g.colors);
++            gl.Uniform1iv(at("bases"),3,map.bases);gl.Uniform1i(at("floor_only"),i);
++        } else {
++            if(!g.program)g.program=link(vertex_source,(std::string(hd2d_common)+stage_fragment_source).c_str(),"stage");
++            if(!g.program){good=false;break;}
++            const auto at=[&](const char* n){return gl.GetUniformLocation(g.program,n);};
++            gl.UseProgram(g.program);
++            if(moved) {
++                integers(0,g.heights,GL_R8UI,int(w),int(h),GL_UNSIGNED_BYTE,map.heights);
++                integers(1,g.plants,GL_R8UI,columns,rows,GL_UNSIGNED_BYTE,map.plants);
++                integers(2,g.feet,GL_R8UI,int(w+15)/16,int(h+7)/8+1,GL_UNSIGNED_BYTE,map.feet);
++                g.version=map.heights_version;
++            }
++            bind(0,g.heights);bind(1,g.plants);
++            gl.Uniform1i(at("map_plane"),0);gl.Uniform1i(at("sway_map"),1);gl.Uniform1i(at("feet_map"),2);
++            gl.Uniform1i(at("scene_plane"),3);gl.Uniform1i(at("height_plane"),3);gl.Uniform1i(at("pass_id"),0);
++            gl.Uniform4f(at("sun"),map.sun[0],map.sun[1],map.sun[2],map.sun[3]);
++        }
++        for(auto b:i<2 ? wide : shades) {
++            b={std::max(b.x0,0),std::max(b.y0,0),std::min(b.x1,int(w)),std::min(b.y1,int(h))};
++            gl.Scissor(b.x0,b.y0,b.x1-b.x0,b.y1-b.y0);gl.DrawArrays(GL_TRIANGLES,0,3);
++        }
++        good=gl.GetError()==GL_NO_ERROR;
++    }
++    if(SDL_SetRenderTarget(renderer,old)!=0)good=false;
++    for(int i=0;i<2 && good && art && !fresh.empty();++i)good=smooth(g.flat[i].texture,g.art[i],4,0,0,fresh);
++    if(!good)g.w=0;
++    return good;
++}
++SDL_Texture* HdGpuRenderer::Impl::film(unsigned previous_weight) {
++    auto& g=stage;
++    const unsigned w=width,h=height;
++    const bool art=g_native_xbr==4,fresh=!layers_ready;
++    if(fresh) {
++        if(!draw_world())return nullptr;
++        std::vector<Box> people;
++        for(const auto& p:groups)people.push_back({p.x0-3,p.y0-3,p.x1+3,p.y1+3});
++        if(art && (!target(xbr_output[0],w*4,h*4) || !target(xbr_output[1],w*4,h*4) ||
++                   !smooth(output,xbr_output[0],4,1,0,{{0,0,int(w),int(h)}}) || !smooth(scene.texture,xbr_output[1],4,0,0,people)))return nullptr;
++    }
++    // shade (in draw_world), search, picture, soft, soft, glow, glow, final
++    static constexpr unsigned kFinal=Stage::passes-1;
++    static constexpr unsigned scales[Stage::passes][2]={{1,1},{1,1},{4,1},{1,1},{1,1},{1,2},{1,2},{4,1}};
++    for(unsigned i=1;i<Stage::passes;++i)if(!target(g.pass[i],w*scales[i][0]/scales[i][1],h*scales[i][0]/scales[i][1]))return nullptr;
++    const auto back=[&](float d){return d*float(previous_weight)/65536.f;};
++    std::vector<GLint> box,info;
++    std::vector<GLfloat> slide{back(float(map_dx)),back(float(map_dy))};
++    for(const auto& p:groups) {
++        for(int v:{p.x0,p.y0,p.x1,p.y1})box.push_back(v);
++        for(int v:{p.first,p.last,p.foot,0})info.push_back(v);
++        slide.push_back(back(p.dx));slide.push_back(back(p.dy));
++    }
++    const float eye_x=float(map.map_x)-slide[0],eye_y=float(map.map_y)-slide[1];
++    const float seconds=float(std::fmod((double(g.steps)-double(previous_weight)/65536.0)/59.7275,3600.0));
++    auto* old=SDL_GetRenderTarget(renderer);
++    bool good=true;
++    for(unsigned pass=1;pass<Stage::passes && good;++pass) {
++        auto& result=g.pass[pass];
++        if(SDL_SetRenderTarget(renderer,result.texture)!=0 || SDL_RenderFlush(renderer)!=0 || SDL_GL_GetCurrentContext()!=context){good=false;break;}
++        State restore(gl);
++        const auto at=[&](const char* n){return gl.GetUniformLocation(g.program,n);};
++        gl.UseProgram(g.program);gl.BindVertexArray(vao);
++        const bool last=pass==kFinal,picture=pass==2,stage_pass=pass<=2;
++        const std::pair<const char*,SDL_Texture*> inputs[]={
++            {"scene_plane",stage_pass ? scene.texture : nullptr},{"art_plane",picture ? (art ? xbr_output[1].texture : scene.texture) : nullptr},
++            {"full_plane",last ? output : nullptr},{"text_plane",last ? (art ? xbr_output[0].texture : output) : nullptr},
++            {"world_plate",stage_pass ? (art ? g.art[0].texture : g.flat[0].texture) : nullptr},
++            {"world_ground",stage_pass ? (art ? g.art[1].texture : g.flat[1].texture) : nullptr},
++            {"shade_plane",picture ? g.shade.texture : nullptr},{"search_plane",picture ? g.pass[1].texture : nullptr},
++            {"picture_plane",last ? g.pass[2].texture : nullptr},
++            {"soft_plane",pass==3 || pass==5 ? g.pass[2].texture : pass==4 ? g.pass[3].texture : pass==6 ? g.pass[5].texture : last ? g.pass[4].texture : nullptr},
++            {"glow_plane",last ? g.pass[6].texture : nullptr}};
++        constexpr unsigned count=std::size(inputs);
++        SDL_Texture* bound[count]{};
++        for(unsigned i=0;i<count;++i) {
++            gl.Uniform1i(at(inputs[i].first),int(i));
++            if(!inputs[i].second)continue;
++            gl.ActiveTexture(GL_TEXTURE0+i);
++            if(SDL_GL_BindTexture(inputs[i].second,nullptr,nullptr)==0)bound[i]=inputs[i].second;else good=false;
++        }
++        gl.Uniform1i(at("map_plane"),11);bind(11,g.heights);
++        gl.Uniform1i(at("sway_map"),12);bind(12,g.plants);
++        gl.Uniform1i(at("feet_map"),13);bind(13,g.feet);
++        for(int i=0;i<2;++i) {
++            const std::string n=std::to_string(i);
++            gl.Uniform1i(at(("portrait"+n).c_str()),14+i);
++            if(last && upload_portrait(14+i,i))gl.Uniform2i(at(("portrait_at"+n).c_str()),portrait_x[i],portrait_y[i]);
++        }
++        gl.Uniform1i(at("pass_id"),int(pass));gl.Uniform1i(at("crisp"),!art);gl.Uniform1i(at("fade"),fade);
++        gl.Uniform1i(at("portraits"),portrait_count);
++        gl.Uniform2i(at("native_size"),int(w),int(h));gl.Uniform2i(at("target_size"),int(result.w),int(result.h));
++        gl.Uniform2i(at("map_origin"),map.map_x,map.map_y);
++        gl.Uniform2fv(at("eye"),1,std::array<GLfloat,2>{eye_x,eye_y}.data());gl.Uniform1f(at("seconds"),seconds);
++        gl.Uniform1iv(at("feet"),128,feet);gl.Uniform1i(at("group_count"),int(groups.size()));
++        if(!box.empty()) {
++            gl.Uniform4iv(at("group_box"),int(groups.size()),box.data());gl.Uniform4iv(at("group_info"),int(groups.size()),info.data());
++        }
++        gl.Uniform2fv(at("slide"),int(slide.size()/2),slide.data());
++        gl.Uniform3f(at("sun_color"),map.sun_color[0],map.sun_color[1],map.sun_color[2]);
++        gl.Uniform3f(at("ambient_color"),map.ambient[0],map.ambient[1],map.ambient[2]);
++        const auto four=[&](const char* n,const float* v){gl.Uniform4f(at(n),v[0],v[1],v[2],v[3]);};
++        four("sun",map.sun);four("lens",map.lens);four("camera",map.camera);four("air",map.air);four("wind",map.wind);
++        gl.Uniform1f(at("camera_shift"),map.camera_shift);
++        gl.Viewport(0,0,int(result.w),int(result.h));gl.Enable(GL_SCISSOR_TEST);gl.Scissor(0,0,int(result.w),int(result.h));
++        gl.DrawArrays(GL_TRIANGLES,0,3);
++        if(picture && map.mote_amount>0) {
++            if(!g.mote_program)g.mote_program=link(mote_vertex_source,mote_fragment_source,"motes");
++            if(g.mote_program) {
++                const auto to=[&](const char* n){return gl.GetUniformLocation(g.mote_program,n);};
++                GLint was[4]{};
++                gl.GetIntegerv(GL_BLEND_SRC_RGB,&was[0]);gl.GetIntegerv(GL_BLEND_DST_RGB,&was[1]);
++                gl.GetIntegerv(GL_BLEND_SRC_ALPHA,&was[2]);gl.GetIntegerv(GL_BLEND_DST_ALPHA,&was[3]);
++                gl.UseProgram(g.mote_program);
++                gl.Uniform2fv(to("eye"),1,std::array<GLfloat,2>{eye_x,eye_y}.data());
++                gl.Uniform2fv(to("view"),1,std::array<GLfloat,2>{float(w),float(h)}.data());
++                gl.Uniform1f(to("seconds"),seconds);gl.Uniform1i(to("kind"),map.motes);gl.Uniform1f(to("amount"),map.mote_amount);
++                gl.Enable(GL_BLEND);gl.BlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
++                gl.DrawArrays(GL_TRIANGLES,0,6*(map.motes==3 ? 90 : map.motes==4 ? 26 : 34));
++                gl.BlendFuncSeparate(GLenum(was[0]),GLenum(was[1]),GLenum(was[2]),GLenum(was[3]));gl.Disable(GL_BLEND);
++            }
++        }
++        if(gl.GetError()!=GL_NO_ERROR)good=false;
++        for(unsigned i=0;i<count;++i)if(bound[i]){gl.ActiveTexture(GL_TEXTURE0+i);SDL_GL_UnbindTexture(bound[i]);}
++    }
++    if(SDL_SetRenderTarget(renderer,old)!=0)good=false;
++    layers_ready=good;
++    return good ? g.pass[kFinal].texture : nullptr;
 +}
 +bool HdGpuRenderer::has_diorama() const {return impl_ && impl_->map_on && !impl_->native_failed;}
-+SDL_Texture* HdGpuRenderer::diorama() {
++SDL_Texture* HdGpuRenderer::diorama(unsigned previous_weight) {
 +    if(!has_diorama())return nullptr;
 +    auto& s=*impl_;
++    if(s.map.tilted)return s.film(previous_weight);
 +    const unsigned w=s.width,h=s.height;
-+    const bool smooth=g_native_xbr==4;
-+    SDL_Texture* art=smooth ? xbr(s.scene.texture,4,1) : s.scene.texture;
-+    SDL_Texture* text=smooth ? xbr(s.output,4,0) : s.output;
-+    if(!art || !text)return nullptr;
-+    // height, shadow, soft, soft (blur), soft (blur), glow, glow, search, picture
-+    static constexpr unsigned kPicture=8;
-+    static constexpr unsigned scales[kPicture+1][2]={{1,1},{2,1},{1,1},{1,1},{1,1},{1,2},{1,2},{1,1},{4,1}};
++    const bool smooth=g_native_xbr==4,fresh=!s.layers_ready;
++    if(fresh && smooth && (!xbr(s.output,4,0) || !xbr(s.scene.texture,4,1) || !xbr(s.plate.texture,4,2,true)))return nullptr;
++    const auto art=[&](Impl::Target& plain,unsigned slot){return smooth ? s.xbr_output[slot].texture : plain.texture;};
++    std::vector<GLint> box,info;
++    std::vector<GLfloat> slide{0,0};
++    const auto back=[&](float d){return d*float(previous_weight)/65536.f;};
++    for(const auto& g:s.groups) {
++        for(int v:{g.x0,g.y0,g.x1,g.y1})box.push_back(v);
++        for(int v:{g.first,g.last,g.foot,0})info.push_back(v);
++        slide.push_back(back(g.dx));slide.push_back(back(g.dy));
++    }
++    slide[0]=back(float(s.map_dx));slide[1]=back(float(s.map_dy));
++    const std::vector<GLfloat> still(slide.size());
++    // height, shadow, soft, soft (blur), soft (blur), glow, glow, picture
++    static constexpr unsigned kPicture=7;
++    static constexpr unsigned scales[kPicture+1][2]={{1,1},{2,1},{1,1},{1,1},{1,1},{1,2},{1,2},{4,1}};
 +    for(unsigned i=0;i<=kPicture;++i)
 +        if(!s.target(s.light[i],w*scales[i][0]/scales[i][1],h*scales[i][0]/scales[i][1]))return nullptr;
 +    auto* old=SDL_GetRenderTarget(s.renderer);
 +    bool good=true;
 +    for(unsigned pass=0;pass<=kPicture && good;++pass) {
-+        if(pass==7 && !s.map.tilted)continue;
++        // Light belongs to the step of the game. Only the last pass follows the screen.
++        if(pass<kPicture && (!fresh || !s.map.lit))continue;
 +        auto& output=s.light[pass];
 +        if(SDL_SetRenderTarget(s.renderer,output.texture)!=0 || SDL_RenderFlush(s.renderer)!=0 ||
 +           SDL_GL_GetCurrentContext()!=s.context){good=false;break;}
@@ -554,13 +920,13 @@ index a293cc4..9b07cf7 100644
 +        const auto at=[&](const char* name){return s.gl.GetUniformLocation(s.light_program,name);};
 +        s.gl.UseProgram(s.light_program);s.gl.BindVertexArray(s.vao);
 +        SDL_Texture* soft=s.light[pass>=3 && pass<=6 ? pass-1 : 4].texture;
++        const bool picture=pass==kPicture,lit=s.map.lit;
 +        const std::pair<const char*,SDL_Texture*> inputs[]={
-+            {"scene_plane",s.scene.texture},{"height_plane",pass>0 ? s.light[0].texture : nullptr},
-+            {"shadow_plane",pass>1 ? s.light[1].texture : nullptr},{"soft_plane",pass>2 ? soft : nullptr},
-+            {"glow_plane",pass==kPicture ? s.light[6].texture : nullptr},{"art_plane",pass==kPicture ? art : nullptr},
-+            {"full_plane",pass==kPicture ? s.output : nullptr},{"text_plane",pass==kPicture ? text : nullptr},
-+            {"search_plane",pass==kPicture ? s.light[7].texture : nullptr},
-+            {"ground_plane",pass==kPicture && s.map.tilted ? s.ground.texture : nullptr}};
++            {"scene_plane",s.scene.texture},{"height_plane",pass>0 && lit ? s.light[0].texture : nullptr},
++            {"shadow_plane",pass>1 && lit ? s.light[1].texture : nullptr},{"soft_plane",pass>2 && lit ? soft : nullptr},
++            {"glow_plane",picture && lit ? s.light[6].texture : nullptr},{"art_plane",picture ? art(s.scene,1) : nullptr},
++            {"full_plane",picture ? s.output : nullptr},{"text_plane",!picture ? nullptr : smooth ? s.xbr_output[0].texture : s.output},
++            {"plate_plane",picture ? s.plate.texture : nullptr},{"plate_art",picture ? art(s.plate,2) : nullptr}};
 +        constexpr unsigned kInputs=std::size(inputs);
 +        SDL_Texture* bound[kInputs]{};
 +        for(unsigned i=0;i<kInputs;++i) {
@@ -570,33 +936,37 @@ index a293cc4..9b07cf7 100644
 +            if(SDL_GL_BindTexture(inputs[i].second,nullptr,nullptr)==0)bound[i]=inputs[i].second;
 +            else good=false;
 +        }
-+        s.gl.Uniform1i(at("map_plane"),10);
++        s.gl.Uniform1i(at("map_plane"),13);
 +        if(!s.map_texture) {
-+            s.gl.GenTextures(1,&s.map_texture);s.bind(10,s.map_texture);
++            s.gl.GenTextures(1,&s.map_texture);s.bind(13,s.map_texture);
 +            s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
 +            s.gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-+        } else s.bind(10,s.map_texture);
-+        if(s.map_loaded!=s.map.heights_version) {
++        } else s.bind(13,s.map_texture);
++        if(lit && s.map_loaded!=s.map.heights_version) {
 +            s.gl.TexImage2D(GL_TEXTURE_2D,0,GL_R8UI,s.map.map_w,s.map.map_h,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,s.map.heights);
 +            s.map_loaded=s.map.heights_version;
 +        }
 +        for(int i=0;i<2;++i) {
 +            const std::string n=std::to_string(i);
-+            s.gl.Uniform1i(at(("portrait"+n).c_str()),11+i);
-+            if(s.upload_portrait(11+i,i))s.gl.Uniform2i(at(("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
++            s.gl.Uniform1i(at(("portrait"+n).c_str()),14+i);
++            if(s.upload_portrait(14+i,i))s.gl.Uniform2i(at(("portrait_at"+n).c_str()),s.portrait_x[i],s.portrait_y[i]);
 +        }
-+        s.gl.Uniform1i(at("pass_id"),int(pass));s.gl.Uniform1i(at("diorama"),s.map.tilted);
++        s.gl.Uniform1i(at("pass_id"),int(pass));s.gl.Uniform1i(at("lit"),lit);
 +        s.gl.Uniform1i(at("crisp"),!smooth);s.gl.Uniform1i(at("fade"),s.fade);
 +        s.gl.Uniform1i(at("portraits"),s.portrait_count);
 +        s.gl.Uniform2i(at("native_size"),int(w),int(h));s.gl.Uniform2i(at("target_size"),int(output.w),int(output.h));
 +        s.gl.Uniform2i(at("map_origin"),s.map.map_x,s.map.map_y);
 +        s.gl.Uniform1iv(at("feet"),128,s.feet);
++        s.gl.Uniform1i(at("group_count"),int(s.groups.size()));
++        if(!box.empty()) {
++            s.gl.Uniform4iv(at("group_box"),int(s.groups.size()),box.data());
++            s.gl.Uniform4iv(at("group_info"),int(s.groups.size()),info.data());
++        }
++        s.gl.Uniform2fv(at("slide"),int(slide.size()/2),picture ? slide.data() : still.data());
 +        s.gl.Uniform3f(at("sun_color"),s.map.sun_color[0],s.map.sun_color[1],s.map.sun_color[2]);
 +        s.gl.Uniform3f(at("ambient_color"),s.map.ambient[0],s.map.ambient[1],s.map.ambient[2]);
 +        s.gl.Uniform4f(at("sun"),s.map.sun[0],s.map.sun[1],s.map.sun[2],s.map.sun[3]);
 +        s.gl.Uniform4f(at("lens"),s.map.lens[0],s.map.lens[1],s.map.lens[2],s.map.lens[3]);
-+        s.gl.Uniform4f(at("camera"),s.map.camera[0],s.map.camera[1],s.map.camera[2],s.map.camera[3]);
-+        s.gl.Uniform1f(at("camera_shift"),s.map.camera_shift);
 +        s.gl.Viewport(0,0,int(output.w),int(output.h));s.gl.Enable(GL_SCISSOR_TEST);
 +        s.gl.Scissor(0,0,int(output.w),int(output.h));
 +        s.gl.DrawArrays(GL_TRIANGLES,0,3);
@@ -604,26 +974,49 @@ index a293cc4..9b07cf7 100644
 +        for(unsigned i=0;i<kInputs;++i)if(bound[i]){s.gl.ActiveTexture(GL_TEXTURE0+i);SDL_GL_UnbindTexture(bound[i]);}
 +    }
 +    if(SDL_SetRenderTarget(s.renderer,old)!=0)good=false;
++    s.layers_ready=good;
 +    return good ? s.light[kPicture].texture : nullptr;
++}
++bool HdGpuRenderer::save_scene(const char* file) {
++    if(!impl_ || impl_->native_failed || !file)return false;
++    auto& s=*impl_;
++    const auto& scene=s.xbr_output[1].texture ? s.xbr_output[1] : s.scene;
++    if(!scene.texture)return false;
++    auto* old=SDL_GetRenderTarget(s.renderer);
++    if(SDL_SetRenderTarget(s.renderer,scene.texture)!=0)return false;
++    std::vector<uint8_t> rgb(size_t(scene.w)*scene.h*3);
++    bool good=SDL_RenderReadPixels(s.renderer,nullptr,SDL_PIXELFORMAT_BGR24,rgb.data(),int(scene.w*3))==0;
++    SDL_SetRenderTarget(s.renderer,old);
++    // A door or the night may have left it dark. Then the previous picture stays.
++    uint64_t sum=0;for(uint8_t v:rgb)sum+=v;
++    if(!good || sum<rgb.size()*24)return false;
++    // Plain TGA, rows from the top.
++    const uint8_t head[18]={0,0,2,0,0,0,0,0,0,0,0,0,uint8_t(scene.w),uint8_t(scene.w>>8),uint8_t(scene.h),uint8_t(scene.h>>8),24,32};
++    std::FILE* out=std::fopen(file,"wb");
++    if(!out)return false;
++    good=std::fwrite(head,1,sizeof(head),out)==sizeof(head) && std::fwrite(rgb.data(),1,rgb.size(),out)==rgb.size();
++    return std::fclose(out)==0 && good;
 +}
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>& rgb) {
      if(!impl_ || !impl_->native_output)return false;
      auto& s=*impl_;
-@@ -1059,6 +1336,9 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
+@@ -1059,7 +1706,11 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame&,const runtime::ColorLut*,unsigned,unsigned,unsigned,unsigned,unsigned,const gba::GbaNativeDrawFrame*,const MarginScene*,unsigned){return nullptr;}
  SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut*){return nullptr;}
 +SDL_Texture* HdGpuRenderer::xbr(SDL_Texture*,unsigned,unsigned){return nullptr;}
 +bool HdGpuRenderer::has_diorama() const{return false;}
-+SDL_Texture* HdGpuRenderer::diorama(){return nullptr;}
++SDL_Texture* HdGpuRenderer::diorama(unsigned){return nullptr;}
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>&){return false;}
++bool HdGpuRenderer::save_scene(const char*){return false;}
  #endif
  bool HdGpuRenderer::readback(std::vector<uint8_t>&,unsigned&,unsigned&){return false;}
+ unsigned HdGpuRenderer::width()const{return 0;}unsigned HdGpuRenderer::height()const{return 0;}
 diff --git a/src/runtime/hd_gpu_renderer.h b/src/runtime/hd_gpu_renderer.h
-index d7fe6e8..d030779 100644
+index d7fe6e8..6ac46fb 100644
 --- a/src/runtime/hd_gpu_renderer.h
 +++ b/src/runtime/hd_gpu_renderer.h
-@@ -7,6 +7,30 @@ struct SDL_Renderer;
+@@ -7,6 +7,44 @@ struct SDL_Renderer;
  struct SDL_Texture;
  namespace gba { class GbaNativeDrawFrame; }
  namespace gbarecomp {
@@ -640,33 +1033,70 @@ index d7fe6e8..d030779 100644
 +// Reads object memory of the frame being drawn. Needs g_native_xbr == 4.
 +extern int (*g_native_portraits)(const uint8_t* vram,const uint8_t* oam,const uint8_t* palette,
 +                                 NativePortrait* out,int limit);
-+// Depth and light a title adds to its map view. `heights` covers the whole map:
++// How a title splits its map view, so that it can move between steps and take light.
++// `heights` covers the whole map:
 +// 0 is ground, else 1 + the distance to the row where the object stands.
 +struct NativeDiorama {
++    bool lit=false;                         // light and depth, else only motion
 +    bool tilted=false;                      // perspective camera, else the original view
 +    int sprite_first=0,sprite_last=0;       // OAM range that belongs to the map
 +    int map_x=0,map_y=0,map_w=0,map_h=0;    // map pixel shown at the native origin
 +    const uint8_t* heights=nullptr;
 +    unsigned heights_version=0;
++    // For the tilted camera, which films the whole map: tiles of floor, objects and canopies
++    // (map_w/8 x map_h/8 each, 0xFFFF empty), where their art starts, plants (per tile,
++    // 1 tree, 2 small) and which rows have something standing (16 px wide, 8 rows per byte).
++    const uint16_t* tiles=nullptr;
++    int bases[3]{};
++    const uint8_t* plants=nullptr;
++    const uint8_t* feet=nullptr;
++    float air[4]{},wind[4]{};
++    int motes=0;                            // what floats in the air
++    float mote_amount=0;
 +    float sun[4]{},sun_color[3]{},ambient[3]{},lens[4]{},camera[4]{},camera_shift=0;
 +};
-+extern bool (*g_native_diorama)(const uint8_t* vram,const uint8_t* io,NativeDiorama* out);
++extern bool (*g_native_diorama)(const uint8_t* vram,const uint8_t* io,const uint8_t* palette,NativeDiorama* out);
++extern const char* g_native_scene_file;  // where to keep the last map view, null to not keep it
++extern bool g_native_lit;           // the title wants light in this frame
  namespace runtime { class ColorLut; }
  
  // GPU consumer of immutable presentation jobs. GL symbols are loaded from SDL;
-@@ -38,6 +62,10 @@ public:
+@@ -38,6 +76,12 @@ public:
                                 const MarginScene* scene = nullptr,
                                 unsigned previous_weight = 32768);
      SDL_Texture* native_display(const runtime::ColorLut*);
-+    SDL_Texture* xbr(SDL_Texture* source,unsigned factor,unsigned slot=0);
++    SDL_Texture* xbr(SDL_Texture* source,unsigned factor,unsigned slot=0,bool people_only=false);
 +    bool has_diorama() const;
-+    SDL_Texture* diorama();  // null when this frame has no map to light
++    // Null when this frame has no map. `previous_weight` (0..65536) goes back to the last step.
++    bool save_scene(const char* file);  // the last map view without interface
++    SDL_Texture* diorama(unsigned previous_weight=0);
 +    bool portraits_allowed=true;  // off while color grading replaces the source
      bool readback_native(std::vector<uint8_t>& rgb);
  #endif
      bool readback(std::vector<uint8_t>& rgb, unsigned& width, unsigned& height);
+diff --git a/src/runtime/host_platform.cpp b/src/runtime/host_platform.cpp
+index 11029a9..253cc0c 100644
+--- a/src/runtime/host_platform.cpp
++++ b/src/runtime/host_platform.cpp
+@@ -54,12 +54,13 @@ void FramePacer::reset() {
+ }
+ 
+ bool FramePacer::wait_for_sample(uint64_t offset, uint64_t interval, uint64_t span) const {
+-    // Render one display interval before the sample deadline. If already
+-    // late, drop redundant presents and keep the final sample of this step.
++    // Render one display interval before the sample deadline. The first sample
++    // of a step waits for the game itself, so it may be up to one interval late
++    // and the next ones catch up. Later than that, drop it and keep the final one.
+     auto time_at = [&](uint64_t t) {
+         return next_ - period_ * int64_t(span - t) / int64_t(span);
+     };
+-    if (uncapped_ || (offset + interval <= span && clock::now() >= time_at(offset)))
++    if (uncapped_ || (offset + interval <= span && clock::now() >= time_at(offset + interval)))
+         return false;
+     if (offset > interval) wait_until(time_at(offset - interval));
+     return true;
 diff --git a/src/runtime/host_window.cpp b/src/runtime/host_window.cpp
-index 0f50fd6..3ca7f3c 100644
+index 0f50fd6..3330387 100644
 --- a/src/runtime/host_window.cpp
 +++ b/src/runtime/host_window.cpp
 @@ -110,6 +110,9 @@ Java_org_gbarecomp_GbaNative_setDisplayDpi(JNIEnv*, jclass, jfloat xdpi, jfloat
@@ -695,23 +1125,40 @@ index 0f50fd6..3ca7f3c 100644
      b->controller_wheel = ri_sdl_controller_is_wheel(controller) != 0;
      b->pedal_gate = {};
  #if defined(GBARECOMP_GBA_PAD_BINDS)
-@@ -2797,7 +2802,10 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+@@ -2635,6 +2640,9 @@ static void log_session_health(Backend* b, const char* when) {
+ void HostWindow::close() {
+     if (!impl_) { open_ = false; return; }
+     auto* b = static_cast<Backend*>(impl_);
++#if defined(GBARECOMP_NATIVE_DRAW_JOBS)
++    if (b->hd_gpu) b->hd_gpu->save_scene(g_native_scene_file);
++#endif
+     b->cadence.dump();  // MC-WS-002: flush the cadence ring (verbose only)
+     if (b->audio_dev) SDL_CloseAudioDevice(b->audio_dev);  // stops the callback first
+     log_session_health(b, "exit");
+@@ -2796,11 +2804,14 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+                                 unsigned previous_weight, unsigned motion_scale) {
      if(!frame || !hd_jobs_available())return false;
      auto* b=static_cast<Backend*>(impl_);
-     // Keep a stable subpixel grid across all samples of a scrolling scene.
+-    // Keep a stable subpixel grid across all samples of a scrolling scene.
 -    const unsigned scale = std::max(motion_scale, frame->scale());
-+    // The smoothing filter reads original pixels, so it replaces subpixel motion.
-+    if(g_native_xbr || g_native_diorama) previous=nullptr;
+-    if(previous || b->native_frame!=frame || b->native_scale!=scale) {
++    // A title that splits its map draws each step once at one scale. The layers slide later.
++    const bool layered=g_native_xbr || g_native_lit || (g_native_diorama && camera_mask);
++    // Otherwise keep a stable subpixel grid across all samples of a scrolling scene.
 +    b->hd_gpu->portraits_allowed=!b->color_lut || b->color_lut->is_passthrough();
-+    const unsigned scale = g_native_xbr || g_native_diorama ? 1u : std::max(motion_scale, frame->scale());
-     if(previous || b->native_frame!=frame || b->native_scale!=scale) {
++    const unsigned scale = layered ? 1u : std::max(motion_scale, frame->scale());
++    if((previous && !layered) || b->native_frame!=frame || b->native_scale!=scale) {
          if(!b->hd_gpu->render_native(*frame,nullptr,scale,0,4,0,camera_mask,previous,nullptr,previous_weight))return false;
-         b->native_frame=previous ? nullptr : frame;
-@@ -2813,8 +2821,22 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
+-        b->native_frame=previous ? nullptr : frame;
++        b->native_frame=previous && !layered ? nullptr : frame;
+         b->native_scale=scale;
+     }
+ #if defined(GBARECOMP_ENABLE_HQ2X)
+@@ -2813,8 +2824,22 @@ bool HostWindow::present_native(const std::shared_ptr<const gba::GbaNativeDrawFr
          return true;
      }
  #endif
-+    if(auto* lit=b->hd_gpu->diorama()) {
++    if(auto* lit=b->hd_gpu->diorama(previous ? previous_weight : 0)) {
 +        SDL_SetTextureScaleMode(lit,SDL_ScaleModeLinear);
 +        b->resident_frame=lit;
 +        present(nullptr,frame->width()*4,frame->height()*4);
@@ -730,7 +1177,7 @@ index 0f50fd6..3ca7f3c 100644
  #if SDL_VERSION_ATLEAST(2,0,12)
      SDL_SetTextureScaleMode(texture,b->linear_filter && !b->integer_scale ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
  #endif
-@@ -3738,6 +3760,8 @@ HostWindow::Events HostWindow::pump() {
+@@ -3738,6 +3763,8 @@ HostWindow::Events HostWindow::pump() {
              Uint16 mods = e.key.keysym.mod;
              if (sym == SDLK_ESCAPE) {
                  ev.quit = true;
@@ -756,7 +1203,7 @@ index 97c69d0..6a0016c 100644
              return 1;
          }
 diff --git a/src/runtime/native_gpu_shader.h b/src/runtime/native_gpu_shader.h
-index 31a2ad1..67f1c4a 100644
+index 31a2ad1..30e1a90 100644
 --- a/src/runtime/native_gpu_shader.h
 +++ b/src/runtime/native_gpu_shader.h
 @@ -9,6 +9,12 @@ uniform sampler2D grading, window_plane;
@@ -841,7 +1288,7 @@ index 31a2ad1..67f1c4a 100644
      bool foreign_hud=false;
 -    for(int layer=0;layer<4;++layer) {
 +    uint panel_color=0u;int panel_key=-1;bool panel_t1=false;
-+    for(int layer=layer_mode==2?1:layer_mode==3?3:0;layer<4;++layer) {
++    for(int layer=layer_mode==2 || layer_mode==4?1:layer_mode==3?3:0;layer<4;++layer) {
          ivec4 background_sample=policy(layer,physical_x);int flags=background_sample.z;
          if((flags&1)!=0 || (foreign && (flags&32)==0))continue;
          if((control&(1<<layer))==0 && (flags&16)==0 && ((flags&4)==0 || (row_flags&1)!=0))continue;
@@ -865,7 +1312,7 @@ index 31a2ad1..67f1c4a 100644
 +    // Replaced artwork is drawn by the next pass. Leave what is behind it here.
 +    Pixel art=empty_pixel();int art_key=2147483647;
 +    int first_object=layer_mode==2 ? map_sprites.x : 0,end_object=layer_mode==2 ? min(map_sprites.y,128) : 128;
-+    if((dispcnt&4096)!=0 && layer_mode!=3)for(int index=first_object;index<end_object;++index) {
++    if((dispcnt&4096)!=0 && layer_mode<3)for(int index=first_object;index<end_object;++index) {
          ivec4 placement=meta(index);bool bypass=(row_flags&1)==0 && (row_flags&4)!=0 && margin && (placement.w&4)!=0;
          if((control&16)==0 && !bypass)continue;
 -        uint color;int mode,key;
@@ -912,6 +1359,414 @@ index 31a2ad1..67f1c4a 100644
 +    if(open_art)result.a=0.0;
  }
  )GLSL";
+diff --git a/src/runtime/stage_shader.h b/src/runtime/stage_shader.h
+new file mode 100644
+index 0000000..f682fcd
+--- /dev/null
++++ b/src/runtime/stage_shader.h
+@@ -0,0 +1,402 @@
++#pragma once
++// The tilted camera. It films a stage made from the whole map, so it can stand back and
++// look far. `world_plate` is the drawn map, `world_ground` only its floor, both in map
++// space. Every standing object faces the lens on the depth of the row where it stands.
++// Sprites come from the game's own frame (`scene_plane`). Uses hd2d_common.
++inline constexpr const char* stage_fragment_source=R"GLSL(
++uniform sampler2D world_plate, world_ground, shade_plane, search_plane, picture_plane;
++uniform usampler2D sway_map, feet_map;
++uniform vec2 eye;          // map point at the native origin of the shown frame
++uniform float seconds;
++uniform vec4 air;          // xyz: color of the distance, w: clouds and sun beams
++uniform vec4 wind;         // x: strength, y: water, z: warm light, w: dusk
++vec2 map_size() { return vec2(textureSize(map_plane,0)); }
++int map_height(ivec2 m) {
++    ivec2 size=textureSize(map_plane,0);
++    if(m.x<0 || m.y<0 || m.x>=size.x || m.y>=size.y)return 0;
++    return int(texelFetch(map_plane,m,0).r);     // 0 ground, else height+1
++}
++// The land goes on past the side edges as its own reflection.
++float fold(float x) { float w=map_size().x;return x<0.0 ? -x : x>w ? 2.0*w-x : x; }
++vec3 art_at(sampler2D image,vec2 m) {
++    if(crisp!=0)m=floor(m)+0.5;
++    return texture(image,m/map_size()).rgb;
++}
++float noise(vec2 p) {
++    vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
++    vec4 h=fract(sin(vec4(dot(i,vec2(127.1,311.7)),dot(i+vec2(1,0),vec2(127.1,311.7)),
++                          dot(i+vec2(0,1),vec2(127.1,311.7)),dot(i+vec2(1,1),vec2(127.1,311.7))))*43758.5453);
++    return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y);
++}
++vec2 lens_point(vec2 q) {
++    return vec2(q.x-frame().x*0.5,frame().y*0.5-q.y+camera_shift)/camera.w;
++}
++float depth_of(float row) { return 1.0-camera.y*(row-frame().y*0.5)/camera.z; }
++vec3 upright(vec2 s,float row) {
++    float depth=depth_of(row);
++    return vec3(frame().x*0.5+s.x*depth,s.y*depth+camera.x*(row-frame().y*0.5),depth);
++}
++float ground_row(vec2 s) {
++    float rise=camera.x-s.y*camera.y/camera.z;
++    return rise<=0.02 ? -4000.0 : frame().y*0.5-s.y/rise;
++}
++// Wind bends a plant from its foot: nothing at the ground, most at the top.
++float bend(float x,float line,float h,int kind) {
++    float gust=0.55+0.45*sin(seconds*0.55+x*0.011+line*0.017);
++    float swing=sin(seconds*1.7+x*0.021+line*0.31)*gust;
++    float leaves=sin(seconds*4.3+x*0.33+h*0.41)*min(h/18.0,1.0);
++    float reach=kind==2 ? 0.105*h : 0.034*h;
++    return (swing*reach+leaves*(kind==2 ? 0.25 : 0.42))*wind.x;
++}
++int sway_at(vec2 m) {
++    ivec2 c=ivec2(floor(m))/8,size=textureSize(sway_map,0);
++    if(any(lessThan(c,ivec2(0))) || any(greaterThanEqual(c,size)))return 0;
++    return int(texelFetch(sway_map,c,0).r);
++}
++int stands(ivec2 m,int line) { int h=map_height(m);return h!=0 && m.y+h==line ? 1 : 0; }
++// Map point of the object that stands just above `line`, if it covers this ray. Else x is -1.
++vec2 standing(vec2 s,int line) {
++    vec3 u=upright(s,float(line)-eye.y);
++    if(u.y<0.0 || u.y>=float(tallest))return vec2(-1.0);
++    vec2 m=vec2(fold(u.x+eye.x),float(line)-u.y);
++    int kind=sway_at(m);
++    if(kind!=0)m.x-=bend(m.x,float(line),u.y,kind);
++    ivec2 n=ivec2(floor(m));
++    bool hard=crisp!=0 || pass_id==1;
++    if(hard && stands(n,line)==0)return vec2(-1.0);
++    if(hard)return m;
++    ivec2 o=ivec2(floor(m-0.5));
++    int near=stands(o,line)+stands(o+ivec2(1,0),line)+stands(o+ivec2(0,1),line)+stands(o+ivec2(1,1),line);
++    if(near==4)return m;
++    if(near==0)return vec2(-1.0);
++    vec3 under=art_at(world_ground,m);
++    if(all(lessThan(under,vec3(0.02))))return stands(n,line)==1 ? m : vec2(-1.0);
++    return distance(art_at(world_plate,m),under)>0.04 ? m : vec2(-1.0);
++}
++void search_pass() {
++    vec2 s=lens_point(gl_FragCoord.xy*frame()/vec2(target_size));
++    int last=int(floor(ground_row(s)+eye.y)),bottom=textureSize(map_plane,0).y;
++    int first=min(bottom,int(eye.y)+native_size.y+150);
++    last=max(last,-1);
++    // Rows in groups of eight. Most groups have nothing standing near this column.
++    for(int k=first>>3;k>=(last>>3) && k>=0;--k) {
++        vec3 u=upright(s,float(k*8+4)-eye.y);
++        if(u.y>float(tallest)+8.0)continue;
++        if(u.y<-8.0)break;
++        ivec2 cell=ivec2(int(fold(u.x+eye.x))>>4,k);
++        uint bits=cell.x<0 || cell.x>=textureSize(feet_map,0).x || k>=textureSize(feet_map,0).y ? 0u : texelFetch(feet_map,cell,0).r;
++        if(bits==0u)continue;
++        for(int b=7;b>=0;--b) {
++            int line=k*8+b;
++            if((bits>>uint(b)&1u)==0u || line<=last || line>first)continue;
++            if(standing(s,line).x>=0.0){result=vec4(float((line+1)&255)/255.0,float((line+1)>>8)/255.0,0.0,1.0);return;}
++        }
++    }
++    result=vec4(0.0,0.0,0.0,1.0);
++}
++// Shadows of the map, in map space: r dark, g contact, b the plant that casts it.
++void shade_pass() {
++    ivec2 m=ivec2(gl_FragCoord.xy);
++    int own=map_height(m);
++    float line=float(m.y+max(own-1,0)),dark=0.0,plant=0.0,contact=0.0;
++    for(int k=own==0 ? 2 : 6;k<120;++k) {
++        float t=float(k);
++        ivec2 q=ivec2(floor(float(m.x)+0.5+sun.x*t),floor(line+0.5+sun.y*t-t));
++        if(q.y<0 || q.x<0)break;
++        int h=map_height(q);
++        if(h>2 && abs(float(q.y+h-1)-(line+sun.y*t))<=1.5){dark=1.0;plant=float(sway_at(vec2(q)));break;}
++    }
++    if(own==0)for(int i=1;i<9;++i) {
++        int h=map_height(m-ivec2(0,i));
++        if(h!=0 && h-1<i+1){contact=1.0-float(i)/9.0;break;}
++    }
++    result=vec4(own==0 ? dark : dark*0.5,contact,plant*0.5,1.0);
++}
++vec4 shade_at(vec2 m) {
++    vec4 sum=vec4(0.0);
++    for(int i=0;i<4;++i)sum+=texture(shade_plane,(m+vec2(float(i&1),float(i>>1))*1.3-0.65)/map_size());
++    return sum*0.25;
++}
++float clouds(vec2 m) {
++    vec2 p=m*0.0062+vec2(seconds*0.021,seconds*0.008);
++    return smoothstep(0.46,0.74,noise(p)*0.68+noise(p*2.7+4.0)*0.32)*air.w;
++}
++// Light adds up in linear space. Shade keeps its color and turns a little blue.
++vec3 light_up(vec3 c,float dark,float form) {
++    c*=c;
++    return sqrt(max(c*(ambient_color+sun_color*(1.0-dark)*form),vec3(0.0)));
++}
++vec3 glow_lamps(vec3 raw,vec3 lit_color) {
++    float lamp=smoothstep(0.45,0.8,raw.r)*smoothstep(0.10,0.42,raw.r-raw.b)*sun.w;
++    return mix(lit_color,raw*vec3(1.35,1.12,0.80),lamp);
++}
++bool person(int g,vec2 p,out vec3 c) {
++    c=vec3(0.0);
++    if(any(lessThan(p,vec2(group_box[g].xy)-1.0)) || any(greaterThan(p,vec2(group_box[g].zw)+1.0)))return false;
++    ivec2 n=ivec2(floor(p));
++    if(crisp!=0){c=texelFetch(scene_plane,inside(n),0).rgb;return member(g,n)==1;}
++    ivec2 o=ivec2(floor(p-0.5));
++    int near=member(g,o)+member(g,o+ivec2(1,0))+member(g,o+ivec2(0,1))+member(g,o+ivec2(1,1));
++    if(near==0)return false;
++    c=texture(art_plane,p/frame()).rgb;
++    return near==4 || distance(c,art_at(world_plate,p+vec2(map_origin)))>0.04;
++}
++bool watery(vec3 c) { return c.b>c.r*1.22 && c.b>0.42 && c.g>c.r*0.95; }
++vec3 floor_color(vec2 m,out bool water) {
++    water=false;
++    float top=m.y;
++    if(m.y<0.0)m.y=-m.y;                          // past the far edge only the floor repeats
++    if(m.y>map_size().y)m.y=2.0*map_size().y-m.y;
++    m.x=fold(m.x);
++    ivec2 n=ivec2(floor(m)),o=ivec2(floor(m-0.5));
++    int near=min(map_height(o),1)+min(map_height(o+ivec2(1,0)),1)+min(map_height(o+ivec2(0,1)),1)+min(map_height(o+ivec2(1,1)),1);
++    vec3 under=art_at(world_ground,m),over=art_at(world_plate,m);
++    bool hole=all(lessThan(under,vec3(0.02)));
++    vec3 c=(near!=0 || top<0.0) && !hole ? under : over;
++    if(near==0 && watery(c)) {
++        vec2 r=m+vec2(sin(m.y*0.42+seconds*1.9)*0.9+sin(m.y*0.17-seconds*1.1)*0.7,sin(m.x*0.23+seconds*1.5)*0.6)*wind.y;
++        vec3 again=art_at(world_plate,r);
++        if(watery(again))c=again;
++        water=true;
++    }
++    return c;
++}
++vec3 floor_light(vec2 at,out float row) {
++    vec2 m=at+eye;
++    bool water;
++    vec3 raw=floor_color(m,water);
++    vec4 s=shade_at(m);
++    if(s.b>0.05)s=shade_at(m+vec2(sin(seconds*1.7+m.x*0.021)*1.6*wind.x*s.b,0.0));
++    float cloud=clouds(m);
++    float dark=max(s.r,people_shadow(at))*sun.z;
++    dark=max(dark,cloud*0.55*sun.z);
++    vec3 c=light_up(raw,dark,1.0-0.42*s.g);
++    if(water) {
++        // Glints ride the ripples. The sky tints the far water.
++        float g=noise(vec2(m.x*0.34+seconds*0.7,m.y*0.95-seconds*0.35))*noise(vec2(m.x*0.21-seconds*0.5,m.y*0.6+seconds*0.6));
++        c+=(sun_color*0.9+0.25)*smoothstep(0.46,0.62,g)*0.75*(1.0-dark);
++    } else if(raw.g>raw.r*1.12 && raw.g>raw.b*1.5) {
++        // Wind runs over the grass in bands.
++        float band=noise(vec2(m.x*0.030-seconds*0.55,m.y*0.055-seconds*0.12));
++        float blade=noise(vec2(m.x*0.55-seconds*1.4,m.y*0.9));
++        c*=1.0+(smoothstep(0.45,0.85,band)*(0.5+blade)*0.17-0.035)*wind.x;
++    }
++    row=at.y;
++    return glow_lamps(raw,c);
++}
++)GLSL"
++R"GLSL(
++// rgb: lit color, a: how far out of focus.
++void picture_pass() {
++    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size),s=lens_point(q);
++    ivec2 size=textureSize(search_plane,0),center=ivec2(floor(q));
++    int best=-1,who=-1;vec2 at=vec2(0.0);
++    for(int i=0;i<9;++i) {
++        vec4 t=texelFetch(search_plane,clamp(center+ivec2(i%3-1,i/3-1),ivec2(0),size-1),0);
++        int line=int(t.r*255.0+0.5)+int(t.g*255.0+0.5)*256-1;
++        if(line<=best)continue;
++        vec2 p=standing(s,line);
++        if(p.x>=0.0){best=line;at=p;}
++    }
++    float row=ground_row(s),shown=best>=0 ? float(best)-eye.y : -9999.0;
++    vec2 floor_at=vec2(frame().x*0.5+s.x*depth_of(row),row);
++    vec3 color=vec3(0.0),c;
++    float front=shown;vec2 person_at=vec2(0.0);vec3 veiled=vec3(-1.0);float shown_over=0.55;
++    for(int g=0;g<group_count;++g) {
++        float foot=float(group_info[g].z);
++        if(group_info[g].z==0) {
++            if(best<0 && who<0 && person(g,floor_at-slide[g+1],c)){who=g;color=c;person_at=floor_at-slide[g+1];}
++            continue;
++        }
++        foot+=slide[g+1].y;
++        bool behind=foot<front-0.75;
++        if(behind && who>=0)continue;
++        vec3 u=upright(s,foot);
++        if(u.y<0.0 || u.y>=float(tallest))continue;
++        vec2 p=vec2(u.x-slide[g+1].x,float(group_info[g].z)-u.y);
++        if(person(g,p,c)) {
++            if(behind) {
++                // Where the game itself shows this sprite over the object, so does the stage.
++                ivec2 m=ivec2(floor(p))+map_origin;
++                int up=map_height(m);
++                veiled=c;
++                shown_over=up!=0 && m.y+up>group_info[g].z+map_origin.y ? 1.0 : 0.55;
++            }
++            else {who=g;front=foot;color=c;person_at=p;}
++        }
++    }
++    float place=row;
++    if(who>=0) {
++        int foot=group_info[who].z;
++        vec2 base=vec2(0.5*float(group_box[who].x+group_box[who].z),foot==0 ? person_at.y : float(foot)+1.5)+slide[who+1]+eye;
++        float dark=max(shade_at(base).r,clouds(base)*0.55)*sun.z*0.55;
++        // Rim of sunlight on the side of the sun.
++        float height=foot==0 ? 0.5 : clamp((float(foot)-person_at.y)/30.0,0.0,1.0);
++        color=light_up(color,dark,0.94+0.16*height);
++        if(foot!=0)place=front;
++    } else if(best>=0) {
++        vec3 raw=art_at(world_plate,at);
++        float h=float(best)-at.y;
++        vec4 s4=shade_at(at);
++        float dark=max(s4.r*sun.z,clouds(vec2(at.x,float(best)))*0.55*sun.z);
++        color=light_up(raw,dark,mix(0.66,1.20,smoothstep(0.0,58.0,h)));
++        if(sway_at(at)!=0) {
++            // Light flickers between moving leaves.
++            float leaf=noise(vec2(at.x*0.42+seconds*0.9,at.y*0.42-seconds*0.5));
++            color*=1.0+(leaf-0.5)*0.16*wind.x;
++        }
++        color=glow_lamps(raw,color);
++        // Nobody gets lost behind a tree or a house.
++        if(veiled.r>=0.0)color=mix(color,light_up(veiled,0.0,1.0),shown_over);
++        place=shown;
++    } else color=floor_light(floor_at,place);
++    // Distance and the end of the land dissolve in the air.
++    vec2 m=vec2(who>=0 || best<0 ? floor_at.x : at.x-eye.x,place)+eye;
++    float beyond=max(max(-m.x,m.x-map_size().x),max(-m.y,m.y-map_size().y));
++    float far=(frame().y*0.5-place)/frame().y;
++    float haze=smoothstep(0.60,1.75,far)*0.50;
++    haze=max(haze,smoothstep(8.0,120.0,beyond)*0.92);
++    color=mix(color,air.rgb,haze);
++    float focus=(lens.x-place)/frame().y;
++    float blur=clamp(max((focus-0.38)*1.5,(-focus-0.40)*1.9),0.0,1.0)*lens.y;
++    result=vec4(color,blur);
++}
++// Small picture for depth of field. Sharp neighbors do not bleed into the blur.
++void soften(ivec2 way,bool first) {
++    vec2 step=vec2(way)/vec2(target_size),p=gl_FragCoord.xy/vec2(target_size);
++    vec4 here=texture(soft_plane,p),sum=vec4(0.0);float total=0.0;
++    for(int i=-5;i<=5;++i) {
++        vec4 c=texture(soft_plane,p+step*float(i));
++        float w=exp(-float(i*i)/9.0)*(0.06+c.a);
++        sum+=vec4(c.rgb,c.a)*w;total+=w;
++    }
++    result=sum/total;
++    result.a=max(result.a*0.85,here.a);
++}
++void bloom(ivec2 way,bool first) {
++    vec2 step=vec2(way)/vec2(target_size),p=gl_FragCoord.xy/vec2(target_size);
++    vec3 sum=vec3(0.0);float total=0.0;
++    for(int i=-9;i<=9;++i) {
++        float w=exp(-float(i*i)/32.0);
++        vec3 c=texture(soft_plane,p+step*float(i)).rgb;
++        if(first) {
++            float top=max(c.r,max(c.g,c.b)),low=min(c.r,min(c.g,c.b));
++            c*=smoothstep(0.70,1.05,top)*smoothstep(0.16,0.60,low+0.45*max(c.r-c.g*0.75,0.0));
++        }
++        sum+=c*w;total+=w;
++    }
++    result=vec4(sum/total,1.0);
++}
++vec3 over(vec3 below,sampler2D image,ivec2 origin) {
++    ivec2 p=ivec2(gl_FragCoord.xy)-origin*(target_size.x/native_size.x);
++    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,textureSize(image,0))))return below;
++    vec4 c=texelFetch(image,p,0);
++    c.rgb=fade>=0 ? mix(c.rgb,vec3(1.0),float(fade)/16.0) : mix(c.rgb,vec3(0.0),float(-fade)/16.0);
++    return mix(below,c.rgb,c.a);
++}
++void final_pass() {
++    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size),v=q/frame();
++    int code=int(texelFetch(full_plane,inside(ivec2(q)),0).a*255.0+0.5);
++    if(code>=192 && code<208){result=vec4(crisp!=0 ? texelFetch(full_plane,inside(ivec2(q)),0).rgb : texture(text_plane,v).rgb,1.0);return;}
++    vec4 sharp=texelFetch(picture_plane,ivec2(gl_FragCoord.xy),0),soft=texture(soft_plane,v);
++    vec3 c=mix(sharp.rgb,soft.rgb,smoothstep(0.02,0.55,max(sharp.a,soft.a*0.9)));
++    c+=texture(glow_plane,v).rgb*lens.z*(1.0-0.75*min(max(c.r,max(c.g,c.b)),1.0));
++    // Sun beams come down from the upper left and drift.
++    float across=v.x*1.55-v.y*0.95+eye.x*0.0016;
++    float beam=noise(vec2(across*5.0+seconds*0.035,seconds*0.05))*noise(vec2(across*13.0-seconds*0.05,3.0));
++    beam=smoothstep(0.20,0.62,beam)*smoothstep(1.05,0.0,v.y+v.x*0.25)*air.w;
++    c+=beam*sun_color*vec3(0.34,0.30,0.20);
++    // Rich color and firm contrast, then darker corners.
++    float grey=dot(c,vec3(0.30,0.55,0.15));
++    c=mix(vec3(grey),c,1.02);
++    c*=1.10/(1.0+0.16*c*c);                      // bright sand and snow keep their drawing
++    c=mix(c,c*c*(3.0-2.0*c),0.34);
++    vec2 d=v-vec2(0.5,0.52);
++    c*=1.0-lens.w*smoothstep(0.10,0.62,dot(d,d)*vec2(1.7).x);
++    if(fade!=0)c=fade>0 ? mix(c,vec3(1.0),float(fade)/16.0) : mix(c,vec3(0.0),float(-fade)/16.0);
++    if(code==0 && portraits>0) {
++        if(portraits>1)c=over(c,portrait1,portrait_at1);
++        c=over(c,portrait0,portrait_at0);
++    }
++    result=vec4(max(c,vec3(0.0)),1.0);
++}
++void main() {
++    if(pass_id==0)shade_pass();
++    else if(pass_id==1)search_pass();
++    else if(pass_id==2)picture_pass();
++    else if(pass_id==3)soften(ivec2(1,0),true);
++    else if(pass_id==4)soften(ivec2(0,1),false);
++    else if(pass_id==5)bloom(ivec2(1,0),true);
++    else if(pass_id==6)bloom(ivec2(0,1),false);
++    else final_pass();
++}
++)GLSL";
++// Draws the map itself, from the tiles in video memory.
++inline constexpr const char* world_fragment_source=R"GLSL(
++uniform usampler2D vram_plane, tile_map;
++uniform int colors[256];
++uniform int bases[3];
++uniform int floor_only;
++void main() {
++    ivec2 m=ivec2(gl_FragCoord.xy),cell=m/8;
++    int rows=textureSize(tile_map,0).y/3;
++    for(int layer=floor_only!=0 ? 0 : 2;layer>=0;--layer) {
++        int e=int(texelFetch(tile_map,ivec2(cell.x,cell.y+layer*rows),0).r);
++        if(e==65535)continue;
++        ivec2 at=m&7;
++        if((e&1024)!=0)at.x=7-at.x;
++        if((e&2048)!=0)at.y=7-at.y;
++        int offset=bases[layer]+(e&1023)*32+at.y*4+at.x/2;
++        if(offset>=65536)continue;
++        uint v=texelFetch(vram_plane,ivec2(offset&255,offset>>8),0).r;
++        v=(at.x&1)==0 ? v&15u : v>>4;
++        if(v==0u)continue;
++        int c=colors[(e>>12)*16+int(v)];
++        ivec3 rgb=ivec3(c&31,(c>>5)&31,(c>>10)&31);
++        result=vec4(vec3((rgb<<3)|(rgb>>2))/255.0,1.0);return;
++    }
++    result=vec4(0.0,0.0,0.0,1.0);
++}
++)GLSL";
++// Pollen, petals, leaves, snow and fireflies: six vertices each, placed by number and time.
++inline constexpr const char* mote_vertex_source=R"GLSL(
++uniform vec2 eye, view;
++uniform float seconds;
++uniform int kind;          // 0 pollen, 1 petals, 2 leaves, 3 snow, 4 fireflies
++uniform float amount;
++out vec2 spot;
++out vec4 tint;
++float h(float n) { return fract(sin(n*91.345)*47453.5453); }
++void main() {
++    int i=gl_VertexID/6,k=gl_VertexID-i*6;
++    float n=float(i)+1.0,near=0.35+1.15*h(n*3.1);
++    vec2 drift=kind==3 ? vec2(-9.0,26.0) : kind==0 || kind==4 ? vec2(-5.0,-2.5) : vec2(-20.0,13.0);
++    float t=seconds+h(n)*90.0;
++    vec2 span=view+40.0;
++    vec2 p=vec2(h(n*1.7),h(n*2.3))*span*3.0-eye*near+drift*(0.6+0.8*h(n*5.0))*near*t;
++    p+=vec2(sin(t*0.9+n),cos(t*0.7+n*2.0))*(kind==4 ? 11.0 : 5.0);
++    p=mod(p,span)-20.0;
++    float size=(kind==1 || kind==2 ? 1.5 : kind==4 ? 1.9 : 1.05)*near;
++    vec2 corner=vec2(k==1 || k==2 || k==4 ? 1.0 : -1.0,k==2 || k==4 || k==5 ? 1.0 : -1.0);
++    spot=corner;
++    float turn=t*1.8*(h(n*7.0)-0.5)*2.0;
++    if(kind==1 || kind==2)corner=mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*(corner*vec2(1.0,0.35+0.5*abs(sin(t*2.1+n))));
++    p+=corner*size;
++    vec3 c=kind==0 ? vec3(1.0,0.96,0.72) : kind==1 ? mix(vec3(1.0,0.62,0.76),vec3(1.0,0.86,0.92),h(n*4.0)) :
++           kind==2 ? mix(vec3(0.95,0.42,0.10),vec3(0.98,0.74,0.18),h(n*4.0)) : kind==3 ? vec3(0.96,0.98,1.0) : vec3(0.86,1.0,0.36);
++    float glow=kind==4 ? pow(max(sin(t*1.3+n*3.0),0.0),2.0) : kind==0 ? 0.30+0.35*sin(t*1.1+n) : 0.88;
++    tint=vec4(c,max(glow,0.0)*amount);
++    gl_Position=vec4(p/view*2.0-1.0,0.0,1.0);
++}
++)GLSL";
++inline constexpr const char* mote_fragment_source=R"GLSL(
++in vec2 spot;
++in vec4 tint;
++uniform int kind;
++void main() {
++    float d=dot(spot,spot);
++    float a=kind==1 || kind==2 ? 1.0-smoothstep(0.75,1.0,d) : exp(-d*2.8)*(1.0-smoothstep(0.8,1.0,d));
++    a*=tint.a;
++    result=vec4(tint.rgb*a,kind==0 || kind==4 ? a*0.25 : a);
++}
++)GLSL";
 diff --git a/src/runtime/xbr_shader.h b/src/runtime/xbr_shader.h
 new file mode 100644
 index 0000000..4a97456

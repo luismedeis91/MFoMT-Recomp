@@ -16,7 +16,7 @@ def probe():
 
 
 def play(state, frames, mode=0, smooth=1, keys='', script='', shots=(), warp=None, size='960x540', dump=None,
-         uncapped=True, width=288, exe=EXE, timeout=90, env=None):
+         uncapped=True, width=288, exe=EXE, timeout=90, env=None, motion=0):
     """script: 'frame BUTTON' lines. shots: evenly spaced frames to capture. keys: see probe.c."""
     folder = Path(tempfile.mkdtemp(prefix='r', dir=BASE))
     try:
@@ -30,6 +30,11 @@ def play(state, frames, mode=0, smooth=1, keys='', script='', shots=(), warp=Non
         os.link(exe, folder / 'MFoMTRecomp')
         (folder / 'controles.ini').write_text(
             f'img.filter = {smooth}\nimg.hd2d = {mode}\nimg.portraits = 1\nctl.icons = 0\nctl.mouse = 0\n')
+        if motion:
+            (folder / 'mods/state.toml').write_text(
+                'format_version = 1\n[[package]]\nid = "gbarecomp.feature.motion"\nversion = "1.0.0"\n[[feature]]\n'
+                'package_id = "gbarecomp.feature.motion"\nid = "frame-rate"\nenabled = true\n'
+                f'[feature.values]\nrate = "{motion}"\n')
         args = ['./MFoMTRecomp', '--no-launcher', '--window', '--load-state', BASE / state, '--view-width', width,
                 '--no-resize-view', '--sharp-filter', 0, '--linear-filter', 1, '--frames', frames]
         if uncapped:

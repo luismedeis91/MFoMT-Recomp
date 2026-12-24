@@ -26,7 +26,8 @@ IMAGEM
   Settings: proporcao 16:10, 16:9, 21:9 ou adaptavel, tela cheia, scanlines, cores.
   Esc, secao Imagem (vale na hora): filtro suave xBR ou pixels originais,
   transparencia da caixa de texto (ou o xadrez do GBA) e cor da caixa.
-  Mods: movimento fluido na taxa do monitor. So aparece com os pixels originais.
+  Mods, Movimento fluido: imagens na taxa do monitor (144 Hz, por exemplo),
+  em qualquer filtro e nos tres modos de HD-2D. O jogo continua em 60 passos por segundo.
 
 JOGABILIDADE (Mods, tudo desligado de inicio)
   Velocidade do relogio, gasto de energia, gasto de fadiga, dinheiro minimo.
@@ -43,8 +44,9 @@ EDITAR GRAFICOS (na pasta do projeto, precisa de Python com Pillow)
 HD-2D (opcional, vem desligado)
   Escolha na primeira tela do launcher, ao lado do Play, ou em Esc > Imagem > HD-2D.
   Luz e sombra: camera original, com sol conforme a hora, sombras, brilho e desfoque.
-  Diorama: a mesma luz com a camera inclinada. Dentro de casa a camera continua reta.
-  Com HD-2D ligado, o Movimento fluido fica desligado.
+  Diorama: a camera recua, inclina e mostra o mapa ate longe. O vento move arvores, mato
+  e plantacao, a agua ondula, e cada estacao tem algo no ar: petalas, folhas ou neve.
+  Dentro de casa e no topo da montanha a camera continua reta.
 
 Retratos HD
   python3 tools/retratos.py --ia PASTA   gera graficos/retratos.hd (PASTA = realesrgan-ncnn-vulkan)

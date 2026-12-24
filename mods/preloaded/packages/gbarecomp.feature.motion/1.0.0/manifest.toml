@@ -15,7 +15,7 @@ rom_sha1 = "3aa4d46cbbf152e440942acd5f5d37ddc7b05e1d"
 [[feature]]
 id = "frame-rate"
 name = "Movimento fluido"
-description = "Interpola o movimento entre os quadros."
+description = "Desenha a camera, as pessoas, o vento e a agua entre um passo e outro do jogo. Vale para os pixels originais, o filtro suave e o HD-2D."
 group = "Graficos"
 default_enabled = false
 

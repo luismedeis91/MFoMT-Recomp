@@ -2,20 +2,22 @@
 
 **Harvest Moon: More Friends of Mineral Town, running as a native Linux and Windows program.**
 
-![Summer in Mineral Town with the HD-2D diorama camera](docs/hero.jpg)
+![Mineral Town in summer, seen by the diorama camera](docs/hero.jpg)
 
-The game code is translated from the original ROM to C++ and compiled for your PC. There is no ROM in this repository. You bring your own copy of the US version, and the build reads it.
+A tool translates the machine code of the ROM to C++, and a compiler turns that into a program for your PC. This repository has no ROM. You need your own copy of the US version, and the build reads it.
 
 ## HD-2D mode
 
-An optional mode that lights the original pixel art. It is off by default.
+HD-2D adds light and depth to the original pixel art. It is off until you choose it in the launcher.
 
 ![The same street with HD-2D off, with light and shadow, and with the diorama camera](docs/modes.jpg)
 
-- **Light and shadow** keeps the original camera and adds a sun that follows the game clock, long shadows, soft focus and glow.
-- **Diorama** adds a tilted camera. Houses, trees and people stand up from the ground. Indoors the camera stays straight.
+- **Light and shadow** keeps the original camera. The sun follows the game clock and casts long shadows.
+- **Diorama** pulls the camera back and tilts it, so you see far across the map. Houses, trees and people stand up from the ground. Rooms and the mountain top keep the straight camera.
 
-No new art is involved. The game already stores ground, standing objects and roofs on separate layers, so the port works out the height of each pixel from them.
+In the diorama, wind bends the trees, the weeds and the crops from the root. Water ripples. Petals fall in spring, leaves in autumn and snow in winter, and fireflies come out on summer nights.
+
+All the art comes from the game. It keeps the ground, the objects and the roofs on separate layers, and the port works out the height of each pixel from them.
 
 ![The same street in spring, summer, autumn and winter](docs/seasons.jpg)
 
@@ -24,7 +26,7 @@ No new art is involved. The game already stores ground, standing objects and roo
 | | |
 |---|---|
 | **Picture** | 3:2, 16:10, 16:9, 21:9 or fit to window. Smooth xBR filter or original pixels. Translucent dialogue box. |
-| **Motion** | Optional interpolation at your monitor's refresh rate, with original pixels and HD-2D off. |
+| **Motion** | Pictures at your monitor's refresh rate, up to 360 Hz, in every picture mode. The game itself still runs 60 steps per second. Turn it on in Mods. |
 | **Controls** | Keyboard, mouse, and Xbox, PlayStation, Switch and generic pads, several at once. Remapping, turbo, always run, vibration. |
 | **Comfort** | Nine save state slots, rewind, fast forward. |
 | **Pace** | Optional clock speed, stamina, fatigue and minimum money settings. All off by default. |
@@ -82,11 +84,12 @@ Put the `.ips` file in a `graficos/` folder next to the executable. Remove it to
 - turning HD-2D off draws the same frames as an older build
 - game memory and dialogue text are identical in the three modes
 - saving and loading does not change the game
-- the game holds 60 fps
+- the game keeps 60 steps per second in every mode
+- at 144 Hz every picture is new, and the ground moves by even steps
 - a five-minute session does not crash
 - all 72 maps load
 
-It needs save states made from your own ROM. The header of the file explains which ones.
+You need save states made from your own ROM. The header of the file explains which ones.
 
 ## Status
 

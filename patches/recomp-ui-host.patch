@@ -1,8 +1,8 @@
 diff --git a/src/common/backends/imgui/launcher_imgui.cpp b/src/common/backends/imgui/launcher_imgui.cpp
-index aadb0d4..3a1f8cd 100644
+index aadb0d4..0f44eb5 100644
 --- a/src/common/backends/imgui/launcher_imgui.cpp
 +++ b/src/common/backends/imgui/launcher_imgui.cpp
-@@ -46,6 +46,12 @@
+@@ -46,6 +46,15 @@
  #include "launcher_sdlcompat.h"   // pulls the right SDL header + event shim
  
  #include "imgui.h"
@@ -12,10 +12,86 @@ index aadb0d4..3a1f8cd 100644
 +#if __has_include("launcher_choice.h")
 +#include "launcher_choice.h"
 +#endif
++#if __has_include("launcher_skin.h")
++#include "launcher_skin.h"
++#endif
  #include "consoles/ps2/ps2_background.hpp"
  #include "consoles/gamecube/gamecube_background.hpp"
  #include "launcher_nav.h"
-@@ -5176,6 +5182,48 @@ static const LauncherTexture& player_pad_art(const LauncherModel* m, int pad_sea
+@@ -404,6 +413,12 @@ bool download_icon_button(const char* id, float side, bool enabled,
+ // g_th moved to external linkage above the anonymous namespace (see note).
+ 
+ LauncherTexture g_type_art[LNG_PORT_TYPE_MAX];
++LauncherTexture g_last_scene;
++#if __has_include("launcher_skin.h")
++const char* const kUiFont = launcher_skin::kFont;
++#else
++const char* const kUiFont = "assets/fonts/LatoLatin-Regular.ttf";
++#endif
+ LauncherTexture g_boxart, g_pad, g_pad_analog, g_pad_digital, g_brand, g_memcard, g_fixed_controller;
+ LauncherTexture g_source_boxart;
+ std::string g_source_boxart_path;
+@@ -1782,6 +1797,11 @@ ImU32 imcol(const LngColor& c, float a = 1.0f) {
+ void draw_crt_background(ImVec2 origin, ImVec2 size) {
+     const LauncherTheme& th = *g_th;
+     ImDrawList* bg = ImGui::GetBackgroundDrawList();
++#if __has_include("launcher_skin.h")
++    launcher_skin::backdrop(bg, origin, size, g_last_scene.id ? tid(g_last_scene) : ImTextureID{},
++                            float(g_last_scene.w), float(g_last_scene.h), px(1.0f));
++    return;
++#endif
+     if (th.background_style == 2) {
+         draw_gamecube_background(bg,origin,size,ImGui::GetTime());
+         return;
+@@ -1906,6 +1926,12 @@ bool neon_cta(const char* id, const char* label, ImVec2 size, bool enabled = tru
+     ImVec2 mn = p, mx = ImVec2(p.x + size.x, p.y + size.y);
+     ImDrawList* dl = ImGui::GetWindowDrawList();
+     float r = px(th.radius_sm);
++#if __has_include("launcher_skin.h")
++    launcher_skin::sign(dl, mn, mx, px(1.0f), label, enabled, hov, act);
++    if (foc) dl->AddRect({mn.x - px(4), mn.y - px(4)}, {mx.x + px(4), mx.y + px(4)}, imcol(th.focus_ring), 0, 0, px(3));
++    if (!enabled) ImGui::EndDisabled();
++    return clk && enabled;
++#endif
+ 
+     // A button that is off is drawn off: the panel's own fill, no glow, a
+     // muted label. With the accent fill and only its label faded, a PLAY that
+@@ -1942,6 +1968,13 @@ bool neon_cta(const char* id, const char* label, ImVec2 size, bool enabled = tru
+ //   ▎ CONTROLLERS   — encodes "this is a section header", arcade panel style.
+ void eyebrow_tracked(const char* s) {
+     const LauncherTheme& th = *g_th;
++#if __has_include("launcher_skin.h")
++    ImGui::SetWindowFontScale(1.2f);
++    ImGui::TextColored(col(th.accent2), "%s", launcher_skin::heading(s).c_str());
++    ImGui::SetWindowFontScale(1.0f);
++    ImGui::Spacing();
++    return;
++#endif
+     ImDrawList* dl = ImGui::GetWindowDrawList();
+     ImVec2 p = ImGui::GetCursorScreenPos();
+     float h = ImGui::GetTextLineHeight();
+@@ -2002,7 +2035,20 @@ bool begin_panel(const char* id, float logical_w = 0.0f, bool fill_h = false,
+     ImGuiWindowFlags wflags = no_scroll ? (ImGuiWindowFlags_NoScrollbar |
+                                            ImGuiWindowFlags_NoScrollWithMouse)
+                                         : 0;
++#if __has_include("launcher_skin.h")
++    ImGui::PushStyleColor(ImGuiCol_ChildBg, 0u);
++    ImGui::PushStyleColor(ImGuiCol_Border, 0u);
++    const bool visible = ImGui::BeginChild(id, ImVec2(px(logical_w), 0.0f), flags, wflags);
++    ImGui::PopStyleColor(2);
++    const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
++    ImDrawList* d = ImGui::GetWindowDrawList();
++    d->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
++    launcher_skin::box(d, at, {at.x + size.x, at.y + size.y}, px(1.0f));
++    d->PopClipRect();
++    return visible;
++#else
+     return ImGui::BeginChild(id, ImVec2(px(logical_w), 0.0f), flags, wflags);
++#endif
+ }
+ void end_panel() { ImGui::EndChild(); }
+ 
+@@ -5176,6 +5222,48 @@ static const LauncherTexture& player_pad_art(const LauncherModel* m, int pad_sea
      return has_swap_art ? (digital ? g_pad_digital : g_pad_analog) : g_pad;
  }
  
@@ -64,7 +140,7 @@ index aadb0d4..3a1f8cd 100644
  void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w) {
      char id[24];  snprintf(id, sizeof(id), "player%d", p);
      char eb[40];
-@@ -5202,7 +5250,7 @@ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w
+@@ -5202,7 +5290,7 @@ void draw_player_panel(LauncherModel* m, const LauncherTheme& th, int p, float w
          // box's spare width.
          const auto& art=player_pad_art(m,p);
          show_pad_art=!(m->system_media_title && !art.id);
@@ -73,7 +149,7 @@ index aadb0d4..3a1f8cd 100644
      }
      if(show_pad_art)ImGui::Dummy(ImVec2(0, px(6)));
  
-@@ -5409,14 +5457,14 @@ static void draw_player_card(LauncherModel* m, const LauncherTheme& th, int p, f
+@@ -5409,14 +5497,14 @@ static void draw_player_card(LauncherModel* m, const LauncherTheme& th, int p, f
          const float art_w = px(132.0f), art_gap = px(18.0f);
          const ImVec2 at = ImGui::GetCursorPos();
          if (handheld) draw_handheld_stack(*device, p, art_w);
@@ -90,7 +166,7 @@ index aadb0d4..3a1f8cd 100644
          ImGui::Dummy(ImVec2(0, px(6)));
      }
  
-@@ -6374,6 +6422,21 @@ void draw_render_pipeline_controls(LauncherModel* m, const LauncherTheme& th) {
+@@ -6374,6 +6462,21 @@ void draw_render_pipeline_controls(LauncherModel* m, const LauncherTheme& th) {
      ImGui::EndDisabled();
  }
  
@@ -112,7 +188,7 @@ index aadb0d4..3a1f8cd 100644
  void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
      eyebrow("DISPLAY");
      if (g_psx_compact_settings) draw_psx_picture_controls(m);
-@@ -6409,6 +6472,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+@@ -6409,6 +6512,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
              ImGui::PopID();
          }
          draw_aspect_row(m, th);
@@ -120,7 +196,7 @@ index aadb0d4..3a1f8cd 100644
          if (m->has_integer_scale) {   // NES module: snap the image to integer multiples
              row_label_right("Integer scaling", th, cb);
              bool is = m->s.integer_scale != 0;
-@@ -6635,6 +6699,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+@@ -6635,6 +6739,7 @@ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
          ImGui::PopID();
      }
      draw_aspect_row(m, th);
@@ -128,7 +204,7 @@ index aadb0d4..3a1f8cd 100644
  
      if (m->has_sharp_filter) {
          const float fw = settings_cycle_w(m, "Scaling filter", th,
-@@ -7345,7 +7410,7 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
+@@ -7345,7 +7450,7 @@ void draw_system_controls(LauncherModel* m, const LauncherTheme& th) {
      // With nothing chosen a PlayStation build runs its own OpenBIOS, when it
      // holds one. A build that holds none has nothing selected.
      const char* bp = has_pick ? m->s.bios_path
@@ -137,7 +213,27 @@ index aadb0d4..3a1f8cd 100644
                                          : (launcher_model_bundled_bios_offered(m)
                                                 ? "OpenBIOS" : "(none selected)"));
      char elided[192]; elide_left(bp, avail, elided, sizeof(elided));
-@@ -9514,10 +9579,25 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
+@@ -8602,7 +8707,7 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
+ 
+     if (begin_panel("cfg_src", 0)) {
+         ImGui::PushStyleColor(ImGuiCol_Text, col(th.accent2));
+-        ImGui::Text("%s %d", ui_text("CONTROLLER - PLAYER"), p + 1); ImGui::PopStyleColor(); ImGui::Spacing();
++        ImGui::Text("%s %d", ui_text("Controller, player"), p + 1); ImGui::PopStyleColor(); ImGui::Spacing();
+         // The emulated device first, then the physical one, as on the card.
+         // Only a console with pointer devices gets the extra row here; the
+         // others keep the page exactly as it was.
+@@ -9395,8 +9500,8 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
+         // Heading uses accent2 so each console's title tints in ITS logo colour
+         // (N64 blue; single-accent consoles set accent2 == accent).
+         ImGui::PushStyleColor(ImGuiCol_Text, col(th.accent2));
+-        if (has_pad) ImGui::Text("INPUT BINDINGS - PLAYER %d", p + 1);
+-        else         ImGui::Text("KEYBOARD BINDINGS - PLAYER %d", p + 1);
++        if (has_pad) ImGui::Text("Buttons, player %d", p + 1);
++        else         ImGui::Text("Keys, player %d", p + 1);
+         ImGui::PopStyleColor(); ImGui::Spacing();
+ 
+         // Rows shown follow the player's ACTIVE pad mode (Genesis 3-Button hides
+@@ -9514,10 +9619,25 @@ void draw_controller_config_view(LauncherModel* m, const LauncherTheme& th) {
                          : (slot ? m->pad_binds_alt[p][b] : m->pad_binds[p][b]);
                      if (!pl[0]) pl="(unbound)";
                      if (cap_pad) ImGui::PushStyleColor(ImGuiCol_Button, col(th.accent));
@@ -164,7 +260,31 @@ index aadb0d4..3a1f8cd 100644
                      if (ImGui::IsItemHovered() && gba_pad_alternates)
                          ImGui::SetTooltip("%s binding. Both inputs can be used independently.",slot?"Alternate":"Primary");
                      if (cap_pad) ImGui::PopStyleColor();
-@@ -16757,6 +16837,23 @@ void draw_footer(LauncherModel* m, const LauncherTheme& th, float footer_h) {
+@@ -16734,15 +16854,21 @@ const LauncherPanel kPanelRegistry[] = {
+ // always has clearance below the divider — Settings has less body content, and
+ // a cursor-relative footer let the glow ride up into the rule.
+ void draw_footer(LauncherModel* m, const LauncherTheme& th, float footer_h) {
+-    const ImVec2 origin = ImGui::GetCursorScreenPos();
+-    const float  fullw  = ImGui::GetContentRegionAvail().x;
++    ImVec2 origin = ImGui::GetCursorScreenPos();
++    float  fullw  = ImGui::GetContentRegionAvail().x;
+     const float  play_w = px(210), play_h = px(46);
+ 
+     // divider at the very top of the band
++#if __has_include("launcher_skin.h")
++    launcher_skin::box(ImGui::GetWindowDrawList(), {origin.x, origin.y + px(10)}, {origin.x + fullw, origin.y + footer_h}, px(1.0f));
++    origin = {origin.x + px(18), origin.y + px(5)};
++    fullw -= px(36);
++#else
+     ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
+         origin, ImVec2(origin.x + fullw, origin.y + px(1.5f)),
+         imcol(th.border, 0.2f), imcol(th.accent2, 0.7f),
+         imcol(th.accent2, 0.7f), imcol(th.border, 0.2f));
++#endif
+ 
+     // CTA centred in the remaining band height (glow clears the rule on both sides)
+     const float band_y = origin.y + px(1.5f);
+@@ -16757,6 +16883,23 @@ void draw_footer(LauncherModel* m, const LauncherTheme& th, float footer_h) {
          if (ImGui::Checkbox(ui_text("Skip launcher on boot"), &skip))
              launcher_model_request_skip_toggle(m);
          }
@@ -188,3 +308,115 @@ index aadb0d4..3a1f8cd 100644
          if (launcher_model_record_replay_available(m)) {
              ImGui::SameLine(0, px(18.0f));
              bool rec = m->s.record_replay != 0;
+@@ -18254,6 +18397,11 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
+ 
+     // ---- Marquee header: brand · GAME TITLE · subtitle .......... [nav] ----
+     ImVec2 hp = ImGui::GetCursorScreenPos();
++#if __has_include("launcher_skin.h")
++    const float header_h = px(64.0f);
++    launcher_skin::box(ImGui::GetWindowDrawList(), hp, {hp.x + ImGui::GetContentRegionAvail().x, hp.y + header_h}, px(1.0f));
++    ImGui::SetCursorScreenPos({hp.x + px(18), hp.y + px(16)});
++#endif
+     // Vertically center the brand mark against the two-line title block (game
+     // title at 1.55x + platform at 1.0x). Computed from the mark's fitted height
+     // so a short wide mark (e.g. the NES "Nintendo" pill, ~4:1) sits centered
+@@ -18320,13 +18468,18 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
+             ImGui::Dummy(ImVec2(0, px(2)));
+             image_fit(g_wordmark, 240, 20);
+         } else if (m->platform && m->platform[0]) {
++#if !__has_include("launcher_skin.h")
++
+             ImGui::PushStyleColor(ImGuiCol_Text, col(th.text_muted));
+             ImGui::TextUnformatted(m->platform);
+             ImGui::PopStyleColor();
++#endif
+         }
++#if !__has_include("launcher_skin.h")
+         ImGui::PushStyleColor(ImGuiCol_Text, col(th.text_muted));
+         rui_game_version_text();
+         ImGui::PopStyleColor();
++#endif
+     ImGui::EndGroup();
+     {   // right-aligned top-level navigation
+         const float gap = px(6.0f);
+@@ -18414,6 +18567,9 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
+         ImGui::SetCursorPos(ImVec2(resume_x, resume_y));
+     }
+     // marquee underline: neon gradient rule under the header
++#if __has_include("launcher_skin.h")
++    ImGui::SetCursorScreenPos({hp.x, hp.y + header_h});
++#else
+     ImGui::Dummy(ImVec2(0, px(8.0f)));
+     {
+         ImVec2 u = ImGui::GetCursorScreenPos();
+@@ -18424,6 +18580,7 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
+             imcol(th.accent2, 0.15f), imcol(th.accent2, 0.9f));
+         glow_rect(dl, u, ImVec2(u.x + fw*0.5f, u.y + px(2.0f)), 0, th.accent2, 0.5f, 3);
+     }
++#endif
+     ImGui::Dummy(ImVec2(0, px(12.0f)));
+     (void)hp;
+ 
+@@ -18906,7 +19063,10 @@ extern "C" int recomp_launcher_run_loading(const char* window_title,
+     }
+     launcher_platform_set_icon(&platform, game ? game->window_icon_path : nullptr);
+     launcher_backend_set_assets_directory(assets_dir);
+-    const LauncherTheme theme = launcher_theme_for_game(game ? game->theme : nullptr);
++    LauncherTheme theme = launcher_theme_for_game(game ? game->theme : nullptr);
++#if __has_include("launcher_skin.h")
++    theme = launcher_skin::theme(theme);
++#endif
+     g_th = &theme;
+     IMGUI_CHECKVERSION();
+     ImGui::CreateContext();
+@@ -18920,7 +19080,7 @@ extern "C" int recomp_launcher_run_loading(const char* window_title,
+ #endif
+     LauncherTexture cover = launcher_texture_load(asset(game && game->boxart_path ?
+         game->boxart_path : "assets/img/boxart.tga").c_str());
+-    const auto font = asset("assets/fonts/LatoLatin-Regular.ttf");
++    const auto font = asset(kUiFont);
+     const auto japanese = asset("assets/fonts/NotoSansJP-Subset.ttf");
+     const auto symbols = asset("assets/fonts/NotoSansSymbols2-Regular.ttf");
+     const auto emoji = asset("assets/fonts/OpenMoji-black-glyf.ttf");
+@@ -19025,6 +19185,11 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
+         io.ConfigNavCursorVisibleAlways = true;
+ #endif
+ 
++#if __has_include("launcher_skin.h")
++    static LauncherTheme skinned;
++    skinned = launcher_skin::theme(*th);
++    th = &skinned;
++#endif
+     // Force `th` to be materialized before the store. Under the host -Os build,
+     // GCC 15.2 otherwise miscompiled `g_th = th` (the value never reached the
+     // global — read back as NULL). This barrier + the `volatile` on g_th make
+@@ -19110,6 +19275,9 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
+         g_brand = launcher_texture_load(asset("assets/img/brand_game.tga").c_str());
+         const char* brand_file = bprof && bprof->brand
+                                    ? bprof->brand : "brand_mark.tga";
++#if __has_include("launcher_skin.h")
++        brand_file = nullptr;   // the title stands alone in its box
++#endif
+         if (!g_brand.id && brand_file && brand_file[0])
+             g_brand = launcher_texture_load(
+                 asset((std::string("assets/img/") + brand_file).c_str()).c_str());
+@@ -19148,7 +19316,10 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
+                              "flags fall back to the emoji provider\n");
+     launcher_boot_timing_mark("rui:textures_loaded");
+ 
+-    std::string font_path = asset("assets/fonts/LatoLatin-Regular.ttf");
++    std::string font_path = asset(kUiFont);
++#if __has_include("launcher_skin.h")
++    g_last_scene = launcher_texture_load(launcher_skin::kScene);
++#endif
+     // Optional Japanese subset, merged over the Latin base when present (PMS-J).
+     // Games that don't ship it stay Latin-only (fopen in apply_scale fails
+     // silently), so this path is inert for every other console.
+@@ -19519,6 +19690,7 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
+     launcher_texture_free(&g_pad);
+     launcher_texture_free(&g_pad_analog);
+     launcher_texture_free(&g_pad_digital);
++    launcher_texture_free(&g_last_scene);
+     launcher_texture_free(&g_brand);
+     launcher_texture_free(&g_verdict_ok);
+     launcher_texture_free(&g_verdict_warn);
