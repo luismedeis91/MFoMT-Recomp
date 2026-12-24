@@ -1,11 +1,13 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "runtime.h"
 
 namespace mfomt {
 
+const std::uint8_t* rom(std::uint32_t a);  // up to 256 bytes, null outside the cartridge
 std::uint8_t r8(std::uint32_t a);
 std::uint16_t r16(std::uint32_t a);
 std::uint32_t r32(std::uint32_t a);
@@ -35,6 +37,16 @@ struct Shown {
     int first_sprite = 0, last_sprite = 0;
 };
 Shown on_screen();
+// Everyone the game drew in this step, in map pixels, also far outside the screen.
+struct Walker {
+    struct Part { int x, y, w, h, tile; bool flip_x, flip_y; std::uint16_t colors[16]; };
+    std::uint32_t id = 0;
+    int x = 0, y = 0, foot = 0;    // anchor, and the map row that gives the depth
+    int dx = 0, dy = 0;            // where it was one step ago, relative to now
+    bool shadow = false, ground = false, player = false;
+    std::vector<Part> parts;
+};
+const std::vector<Walker>& cast();
 }
 namespace pixels {
 void apply(int filter, int panel_opacity, int panel_tint);

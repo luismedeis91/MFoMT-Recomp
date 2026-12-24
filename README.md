@@ -15,7 +15,7 @@ HD-2D adds light and depth to the original pixel art. It is off until you choose
 - **Light and shadow** keeps the original camera. The sun follows the game clock and casts long shadows.
 - **Diorama** pulls the camera back and tilts it, so you see far across the map. Houses, trees and people stand up from the ground. Rooms and the mountain top keep the straight camera.
 
-In the diorama, wind bends the trees, the weeds and the crops from the root. Water ripples. Petals fall in spring, leaves in autumn and snow in winter, and fireflies come out on summer nights.
+In the diorama, wind bends the trees, the weeds and the crops from the root. Gusts cross the grass and push the trees as they pass, and each row of trees keeps its own pace. Water ripples and window flowers nod. Butterflies stay near green ground, dragonflies dart around in summer and autumn, and a small flock flies over now and then. Petals fall in spring, leaves in autumn and snow in winter, and fireflies come out on summer nights. Outlines are antialiased and nothing is blurred. Neighbors are drawn as soon as the camera can see them, also outside the original screen.
 
 All the art comes from the game. It keeps the ground, the objects and the roofs on separate layers, and the port works out the height of each pixel from them.
 

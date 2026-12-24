@@ -34,6 +34,10 @@ constexpr Flat kRaised[] = {{0, 72, 448, 112, 512}, {0, 96, 312, 152, 376}};  //
 
 int mode = 0;
 std::vector<std::uint8_t> heights, plants, feet;
+struct Flowers { unsigned map; int x0, y0, x1, y1; };  // window boxes: the box stays, the flowers bend
+constexpr Flowers kFlowers[] = {{4, 224, 144, 256, 168}, {4, 328, 144, 360, 168}, {4, 424, 144, 440, 168},
+                                {4, 448, 144, 464, 168}, {4, 616, 144, 648, 168}, {4, 648, 472, 696, 496}};
+
 std::vector<std::uint16_t> stage_tiles;  // floor, objects, canopies
 // What the search for standing objects reads. It runs on a copy, away from the game thread.
 struct Drawing {
@@ -87,6 +91,10 @@ void find_plants() {
         if (b.map == (map_id & ~1u))
             for (int y = b.y0; y < std::min<int>(b.y1, rows); ++y)
                 for (int x = b.x0; x < std::min<int>(b.x1, columns); ++x) plants[y * columns + x] = 1;
+    for (const auto& b : kFlowers)
+        if (b.map == (map_id & ~1u))
+            for (int y = b.y0 / 8; y < std::min(b.y1 / 8, rows); ++y)
+                for (int x = b.x0 / 8; x < std::min(b.x1 / 8, columns); ++x) plants[y * columns + x] = 3;
     if ((map_id & ~1u) == kField.map) {
         std::vector<signed char> known(0x10000, -1);
         const auto leafy = [&](unsigned e) {
@@ -368,12 +376,68 @@ void light(float hour, bool interior, gbarecomp::NativeDiorama& out) {
     }
 }
 
-// The stage of the tilted camera. It stands back and low, focuses on the player's row and
-// leaves the front and the distance soft.
+// The stage of the tilted camera. It stands back and low.
 struct Air { float at, color[3], clouds, dusk; };
 constexpr Air kAir[] = {{0, {.09f, .13f, .25f}, 0, 1}, {5, {.12f, .16f, .30f}, 0, 1}, {6.5f, {.94f, .72f, .52f}, .9f, .4f},
                         {9, {.66f, .84f, .90f}, .8f, 0}, {15, {.66f, .84f, .90f}, .8f, 0}, {17.5f, {.98f, .66f, .42f}, 1, .5f},
                         {19, {.42f, .30f, .42f}, .3f, 1}, {20.5f, {.09f, .13f, .25f}, 0, 1}, {24, {.09f, .13f, .25f}, 0, 1}};
+
+// Draws each figure once into a sheet, with its own transparency.
+void gather_cast(gbarecomp::NativeDiorama& out, int width, int height) {
+    constexpr int size = gbarecomp::NativeDiorama::cast_size, limit = gbarecomp::NativeDiorama::cast_max;
+    static std::vector<std::uint32_t> sheet;
+    sheet.assign(size * size, 0);
+    int shelf_x = 4, shelf_y = 4, shelf_h = 0;
+    out.people = out.shades = 0;
+    for (const auto& f : view::cast()) {
+        const int sx = f.x - out.map_x, sy = f.foot - out.map_y;
+        if (sx < -260 || sx > width + 260 || sy < -260 || sy > height + 140 || f.parts.empty()) continue;
+        int x0 = 999, y0 = 999, x1 = -999, y1 = -999;
+        for (const auto& p : f.parts) {
+            x0 = std::min(x0, p.x), y0 = std::min(y0, p.y);
+            x1 = std::max(x1, p.x + p.w), y1 = std::max(y1, p.y + p.h);
+        }
+        if (f.shadow) {
+            // It moves with its owner, and its size does not follow the pose.
+            int tall = 24, dx = f.dx, dy = f.dy;
+            for (const auto& body : view::cast())
+                if (!body.shadow && std::abs(body.x - f.x) <= 2 && std::abs(body.y - f.y) <= 24) {
+                    tall = body.parts.size() > 1 || body.player ? 30 : 18;
+                    dx = body.dx, dy = body.dy;
+                }
+            if (out.shades < limit) out.shade[out.shades++] = {f.x, f.y, dx, dy, (x1 - x0) / 2, tall};
+            continue;
+        }
+        const int w = x1 - x0, h = y1 - y0;
+        if (w > 128 || h > 128 || out.people >= limit) continue;
+        if (shelf_x + w + 4 > size) shelf_x = 4, shelf_y += shelf_h + 4, shelf_h = 0;
+        if (shelf_y + h + 4 > size) break;
+        for (auto p = f.parts.rbegin(); p != f.parts.rend(); ++p)  // the first part is in front
+            for (int y = 0; y < p->h; ++y)
+                for (int x = 0; x < p->w; ++x) {
+                    const int u = p->flip_x ? p->w - 1 - x : x, v = p->flip_y ? p->h - 1 - y : y;
+                    const int at = 0x10000 + ((p->tile + v / 8 * (p->w / 8) + u / 8) & 1023) * 32 + (v & 7) * 4 + (u & 7) / 2;
+                    const int c = u & 1 ? video[at] >> 4 : video[at] & 15;
+                    if (!c) continue;
+                    const unsigned k = p->colors[c], r = k & 31, g = k >> 5 & 31, b = k >> 10 & 31;
+                    const int mx = f.x + p->x + x, my = f.y + p->y + y;
+                    bool covered = false;
+                    if (mx >= 0 && my >= 0 && mx < map_w && my < map_h) {
+                        const unsigned e = stage_tiles[std::size_t(map_w / 8) * (map_h / 8 * 2 + my / 8) + mx / 8];
+                        const int bx = e & 1024 ? 7 - (mx & 7) : mx & 7, by = e & 2048 ? 7 - (my & 7) : my & 7;
+                        covered = e != 0xFFFF && (solid[1][e & 1023] >> (by * 8 + bx) & 1);
+                    }
+                    sheet[(shelf_y + p->y - y0 + y) * size + shelf_x + p->x - x0 + x] =
+                        (covered ? 0xFE000000u : 0xFF000000u) | (b << 3 | b >> 2) << 16 | (g << 3 | g >> 2) << 8 | (r << 3 | r >> 2);
+                }
+        out.person[out.people++] = {shelf_x, shelf_y, w, h, f.x + x0, f.y + y0, f.foot, f.dx, f.dy, f.player, f.ground};
+        shelf_x += w + 4;
+        shelf_h = std::max(shelf_h, h);
+    }
+    std::stable_sort(out.person, out.person + out.people,
+                     [](const auto& a, const auto& b) { return a.ground != b.ground ? a.ground : a.foot < b.foot; });
+    out.cast_art = reinterpret_cast<const std::uint8_t*>(sheet.data());
+}
 
 float tuned(const char* name, float fallback) {
     const char* v = std::getenv(name);
@@ -382,7 +446,7 @@ float tuned(const char* name, float fallback) {
 
 void stage(const World& w, float hour, gbarecomp::NativeDiorama& out) {
     static const float pitch = tuned("MFOMT_PITCH", 46.f), back = tuned("MFOMT_BACK", 330.f), zoom = tuned("MFOMT_ZOOM", .88f),
-                       shift = tuned("MFOMT_SHIFT", -6.f), blur = tuned("MFOMT_BLUR", 1.f);
+                       shift = tuned("MFOMT_SHIFT", -6.f);
     out.camera[0] = std::sin(pitch * 3.14159f / 180);
     out.camera[1] = std::cos(pitch * 3.14159f / 180);
     out.camera[2] = back;
@@ -399,7 +463,7 @@ void stage(const World& w, float hour, gbarecomp::NativeDiorama& out) {
         out.sun_color[c] *= 1.16f;
         out.ambient[c] *= c == 2 ? .86f : .74f;
     }
-    const float wind[4] = {1, 1, 0, dusk}, lens[4] = {float(kFocus), blur, .34f, .34f};
+    const float wind[4] = {1, 1, 0, dusk}, lens[4] = {float(kFocus), 0, .30f, .22f};
     std::copy(wind, wind + 4, out.wind);
     std::copy(lens, lens + 4, out.lens);
     const int season = r32(w.save + 0x10) >> 8 & 3;
@@ -410,6 +474,9 @@ void stage(const World& w, float hour, gbarecomp::NativeDiorama& out) {
     std::copy(bases, bases + 3, out.bases);
     out.plants = plants.data();
     out.feet = feet.data();
+    out.season = season;
+    out.night = night;
+    gather_cast(out, 240 + view::on_screen().left + view::on_screen().right, 160);
 }
 
 bool scene(const std::uint8_t* vram, const std::uint8_t* io, const std::uint8_t* palette, gbarecomp::NativeDiorama* out) {

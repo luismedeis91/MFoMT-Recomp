@@ -210,7 +210,7 @@ index 0000000..1562a87
 +}
 +)GLSL";
 diff --git a/src/runtime/hd_gpu_renderer.cpp b/src/runtime/hd_gpu_renderer.cpp
-index a293cc4..4c82739 100644
+index a293cc4..7aa4668 100644
 --- a/src/runtime/hd_gpu_renderer.cpp
 +++ b/src/runtime/hd_gpu_renderer.cpp
 @@ -2,16 +2,21 @@
@@ -242,7 +242,7 @@ index a293cc4..4c82739 100644
 +    X(void,Uniform1f,(GLint,GLfloat)) X(void,Uniform3f,(GLint,GLfloat,GLfloat,GLfloat)) \
 +    X(void,Uniform4f,(GLint,GLfloat,GLfloat,GLfloat,GLfloat)) \
 +    X(void,Uniform1iv,(GLint,GLsizei,const GLint*)) X(void,Uniform4iv,(GLint,GLsizei,const GLint*)) \
-+    X(void,Uniform2fv,(GLint,GLsizei,const GLfloat*)) \
++    X(void,Uniform2fv,(GLint,GLsizei,const GLfloat*)) X(void,Uniform4fv,(GLint,GLsizei,const GLfloat*)) \
      X(void,GenVertexArrays,(GLsizei,GLuint*)) X(void,DeleteVertexArrays,(GLsizei,const GLuint*)) \
      X(void,BindVertexArray,(GLuint)) X(void,BindBuffer,(GLenum,GLuint)) \
 -    X(void,DrawArrays,(GLenum,GLint,GLsizei))
@@ -279,7 +279,7 @@ index a293cc4..4c82739 100644
          g.ActiveTexture(GLenum(active));g.Viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
          g.Scissor(scissor[0],scissor[1],scissor[2],scissor[3]);g.ColorMask(mask[0],mask[1],mask[2],mask[3]);
          for(unsigned i=0;i<std::size(switches);++i){if(enabled[i])g.Enable(switches[i]);else g.Disable(switches[i]);}
-@@ -301,6 +312,31 @@ struct HdGpuRenderer::Impl {
+@@ -301,6 +312,32 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
      GLuint native_program{};
      GLuint native_grading_program{};
@@ -289,8 +289,9 @@ index a293cc4..4c82739 100644
 +    // The stage of the tilted camera: the whole map, redrawn in blocks when its tiles change.
 +    struct Stage {
 +        static constexpr int block=64;              // map pixels
-+        static constexpr unsigned passes=8;
-+        Target flat[2],art[2],shade,pass[passes];   // art: drawn map, floor
++        static constexpr unsigned passes=6;
++        Target flat[2],art[2],shade,cast,pass[passes];   // art: drawn map, floor
++        SDL_Texture* sheet=nullptr;                  // everyone on the map, as the game draws them
 +        std::vector<uint64_t> drawn,shaded;
 +        GLuint world_program=0,program=0,mote_program=0,tiles=0,plants=0,feet=0,heights=0;
 +        const uint16_t* of=nullptr;
@@ -311,7 +312,7 @@ index a293cc4..4c82739 100644
      SDL_Texture* native_graded{};
      SDL_Texture* native_windows{};
      unsigned native_window_height{};
-@@ -333,11 +369,23 @@ struct HdGpuRenderer::Impl {
+@@ -333,11 +370,24 @@ struct HdGpuRenderer::Impl {
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
              if(native_program)gl.DeleteProgram(native_program);
              if(native_grading_program)gl.DeleteProgram(native_grading_program);
@@ -329,13 +330,14 @@ index a293cc4..4c82739 100644
 +        for(auto& t:xbr_output)if(t.texture)SDL_DestroyTexture(t.texture);
 +        for(auto& t:light)if(t.texture)SDL_DestroyTexture(t.texture);
 +        if(scene.texture)SDL_DestroyTexture(scene.texture);
-+        for(auto* t:{&stage.flat[0],&stage.flat[1],&stage.art[0],&stage.art[1],&stage.shade})if(t->texture)SDL_DestroyTexture(t->texture);
++        for(auto* t:{&stage.flat[0],&stage.flat[1],&stage.art[0],&stage.art[1],&stage.shade,&stage.cast})if(t->texture)SDL_DestroyTexture(t->texture);
++        if(stage.sheet)SDL_DestroyTexture(stage.sheet);
 +        for(auto& t:stage.pass)if(t.texture)SDL_DestroyTexture(t.texture);
 +        if(plate.texture)SDL_DestroyTexture(plate.texture);
          if(native_windows)SDL_DestroyTexture(native_windows);
  #endif
          if(frames)std::fprintf(stderr,"hd_gpu: frames=%llu surface_uploads=%llu\n",
-@@ -348,6 +396,118 @@ struct HdGpuRenderer::Impl {
+@@ -348,6 +398,118 @@ struct HdGpuRenderer::Impl {
              (unsigned long long)native_draw_calls);
  #endif
      }
@@ -454,7 +456,7 @@ index a293cc4..4c82739 100644
      GLuint shader(GLenum type,const char* source) {
          // Version/precision/output declarations vary by host API; hardware
          // primitives and grading retain one shader body on every platform.
-@@ -607,6 +767,21 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
+@@ -607,6 +769,21 @@ SDL_Texture* HdGpuRenderer::render(const Hd::DrawFrame& frame,const runtime::Col
  #endif
      return s.output;
  }
@@ -476,7 +478,7 @@ index a293cc4..4c82739 100644
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                                           const runtime::ColorLut* lut, unsigned scale_override,
-@@ -687,8 +862,10 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -687,8 +864,10 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  if (!(camera_mask&(1u<<bg)) || !(line.dispcnt&(256u<<bg)) ||
                      half(line.io,8+bg*2)!=half(prior->io,8+bg*2)) continue;
                  const unsigned reg=16+bg*4;
@@ -489,7 +491,7 @@ index a293cc4..4c82739 100644
                  if (std::abs(dx)>12 || std::abs(dy)>12) {prior=nullptr;break;}
                  meta(135)[bg]=dx;meta(136)[bg]=dy;
              }
-@@ -865,6 +1042,76 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -865,6 +1044,76 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
              meta(133)[i]=int(a.high_resolution)|(int(a.filter)<<1)|(int(a.high_resolution_filter)<<2);
          }
      }
@@ -566,7 +568,7 @@ index a293cc4..4c82739 100644
      if(!s.output || s.requested_w!=width || s.requested_h!=height) {
          auto* replacement=SDL_CreateTexture(s.renderer,gpu_target_format,SDL_TEXTUREACCESS_TARGET,width,height);
          if(!replacement)return nullptr;
-@@ -882,8 +1129,8 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -882,8 +1131,8 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
      }
      auto* old=SDL_GetRenderTarget(s.renderer);
      bool good=true;
@@ -577,7 +579,7 @@ index a293cc4..4c82739 100644
             SDL_RenderFlush(s.renderer)!=0 || SDL_GL_GetCurrentContext()!=s.context){good=false;break;}
          {
              State restore(s.gl);
-@@ -927,6 +1174,11 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -927,6 +1176,11 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                  uniform("vram_plane",0);uniform("raster_plane",1);uniform("policy_plane",2);uniform("metadata",3);
                  uniform("window_plane",4);uniform("grading",6);uniform("graded",0);uniform("scale",scale);
                  uniform("previous_weight",previous ? int(previous_weight) : 0);
@@ -589,7 +591,7 @@ index a293cc4..4c82739 100644
                  uniform("view_width",view_width);uniform("window_pass",pass==0?1:0);
                  s.gl.Viewport(0,0,pass==0?240:width,pass==0?view_height:height);s.gl.Enable(GL_SCISSOR_TEST);
                  for(const auto& line:frame.lines()) {
-@@ -943,7 +1195,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
+@@ -943,7 +1197,7 @@ SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame& frame,
                      const unsigned y=unsigned(line.native_y+int(frame.geometry().top)),row_scale=pass==0?1:scale;
                      s.gl.Scissor(0,y*row_scale,pass==0?240:width,row_scale);s.gl.DrawArrays(GL_TRIANGLES,0,3);++s.native_draw_calls;
                  }
@@ -598,7 +600,7 @@ index a293cc4..4c82739 100644
                  const auto error=s.gl.GetError();
                  if(error!=GL_NO_ERROR){std::fprintf(stderr,"native_gpu: render GL error=0x%x; required GPU frame failed\n",unsigned(error));good=false;}
              }
-@@ -1006,6 +1258,401 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
+@@ -1006,6 +1260,428 @@ SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut* lut) {
      if(!good){s.native_failed=true;return nullptr;}
      s.last_output=s.native_graded;return s.native_graded;
  }
@@ -774,24 +776,43 @@ index a293cc4..4c82739 100644
 +    const bool art=g_native_xbr==4,fresh=!layers_ready;
 +    if(fresh) {
 +        if(!draw_world())return nullptr;
-+        std::vector<Box> people;
-+        for(const auto& p:groups)people.push_back({p.x0-3,p.y0-3,p.x1+3,p.y1+3});
-+        if(art && (!target(xbr_output[0],w*4,h*4) || !target(xbr_output[1],w*4,h*4) ||
-+                   !smooth(output,xbr_output[0],4,1,0,{{0,0,int(w),int(h)}}) || !smooth(scene.texture,xbr_output[1],4,0,0,people)))return nullptr;
++        constexpr int side=NativeDiorama::cast_size;
++        std::vector<Box> figures;
++        int rows=0;
++        for(int i=0;i<map.people;++i) {
++            const auto& p=map.person[i];
++            figures.push_back({p.art_x-2,p.art_y-2,p.art_x+p.w+2,p.art_y+p.h+2});
++            rows=std::max(rows,p.art_y+p.h+2);
++        }
++        if(!g.sheet) {
++            g.sheet=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,side,side);
++            if(!g.sheet)return nullptr;
++            SDL_SetTextureBlendMode(g.sheet,SDL_BLENDMODE_NONE);
++        }
++        if(rows) {
++            const SDL_Rect used{0,0,side,std::min(rows,side)};
++            if(SDL_UpdateTexture(g.sheet,&used,map.cast_art,side*4)!=0)return nullptr;
++        }
++        if(art && (!target(xbr_output[0],w*4,h*4) || !target(g.cast,side*4,side*4) ||
++                   !smooth(output,xbr_output[0],4,1,0,{{0,0,int(w),int(h)}}) || !smooth(g.sheet,g.cast,4,2,0,figures)))return nullptr;
 +    }
-+    // shade (in draw_world), search, picture, soft, soft, glow, glow, final
++    // shade (in draw_world), search, picture, glow, glow, final
 +    static constexpr unsigned kFinal=Stage::passes-1;
-+    static constexpr unsigned scales[Stage::passes][2]={{1,1},{1,1},{4,1},{1,1},{1,1},{1,2},{1,2},{4,1}};
++    static constexpr unsigned scales[Stage::passes][2]={{1,1},{1,1},{4,1},{1,2},{1,2},{4,1}};
 +    for(unsigned i=1;i<Stage::passes;++i)if(!target(g.pass[i],w*scales[i][0]/scales[i][1],h*scales[i][0]/scales[i][1]))return nullptr;
 +    const auto back=[&](float d){return d*float(previous_weight)/65536.f;};
-+    std::vector<GLint> box,info;
-+    std::vector<GLfloat> slide{back(float(map_dx)),back(float(map_dy))};
-+    for(const auto& p:groups) {
-+        for(int v:{p.x0,p.y0,p.x1,p.y1})box.push_back(v);
-+        for(int v:{p.first,p.last,p.foot,0})info.push_back(v);
-+        slide.push_back(back(p.dx));slide.push_back(back(p.dy));
++    const float eye_x=float(map.map_x)-back(float(map_dx)),eye_y=float(map.map_y)-back(float(map_dy));
++    std::vector<GLfloat> sheet_place,person_place,shade_place;
++    for(int i=0;i<map.people;++i) {
++        const auto& p=map.person[i];
++        const float x=back(float(p.dx)),y=back(float(p.dy));
++        for(int v:{p.art_x,p.art_y,p.w,p.h})sheet_place.push_back(float(v));
++        for(float v:{float(p.x)+x,float(p.y)+y,float(p.foot)+y,p.ground ? 2.f : p.player ? 1.f : 0.f})person_place.push_back(v);
 +    }
-+    const float eye_x=float(map.map_x)-slide[0],eye_y=float(map.map_y)-slide[1];
++    for(int i=0;i<map.shades;++i) {
++        const auto& p=map.shade[i];
++        for(float v:{float(p.x)+back(float(p.dx)),float(p.y)+1.f+back(float(p.dy)),float(p.half),float(p.height)})shade_place.push_back(v);
++    }
 +    const float seconds=float(std::fmod((double(g.steps)-double(previous_weight)/65536.0)/59.7275,3600.0));
 +    auto* old=SDL_GetRenderTarget(renderer);
 +    bool good=true;
@@ -803,14 +824,14 @@ index a293cc4..4c82739 100644
 +        gl.UseProgram(g.program);gl.BindVertexArray(vao);
 +        const bool last=pass==kFinal,picture=pass==2,stage_pass=pass<=2;
 +        const std::pair<const char*,SDL_Texture*> inputs[]={
-+            {"scene_plane",stage_pass ? scene.texture : nullptr},{"art_plane",picture ? (art ? xbr_output[1].texture : scene.texture) : nullptr},
++            {"cast_plane",picture ? g.sheet : nullptr},{"art_plane",picture ? (art ? g.cast.texture : g.sheet) : nullptr},
 +            {"full_plane",last ? output : nullptr},{"text_plane",last ? (art ? xbr_output[0].texture : output) : nullptr},
 +            {"world_plate",stage_pass ? (art ? g.art[0].texture : g.flat[0].texture) : nullptr},
 +            {"world_ground",stage_pass ? (art ? g.art[1].texture : g.flat[1].texture) : nullptr},
 +            {"shade_plane",picture ? g.shade.texture : nullptr},{"search_plane",picture ? g.pass[1].texture : nullptr},
 +            {"picture_plane",last ? g.pass[2].texture : nullptr},
-+            {"soft_plane",pass==3 || pass==5 ? g.pass[2].texture : pass==4 ? g.pass[3].texture : pass==6 ? g.pass[5].texture : last ? g.pass[4].texture : nullptr},
-+            {"glow_plane",last ? g.pass[6].texture : nullptr}};
++            {"soft_plane",pass==3 ? g.pass[2].texture : pass==4 ? g.pass[3].texture : nullptr},
++            {"glow_plane",last ? g.pass[4].texture : nullptr}};
 +        constexpr unsigned count=std::size(inputs);
 +        SDL_Texture* bound[count]{};
 +        for(unsigned i=0;i<count;++i) {
@@ -832,11 +853,11 @@ index a293cc4..4c82739 100644
 +        gl.Uniform2i(at("native_size"),int(w),int(h));gl.Uniform2i(at("target_size"),int(result.w),int(result.h));
 +        gl.Uniform2i(at("map_origin"),map.map_x,map.map_y);
 +        gl.Uniform2fv(at("eye"),1,std::array<GLfloat,2>{eye_x,eye_y}.data());gl.Uniform1f(at("seconds"),seconds);
-+        gl.Uniform1iv(at("feet"),128,feet);gl.Uniform1i(at("group_count"),int(groups.size()));
-+        if(!box.empty()) {
-+            gl.Uniform4iv(at("group_box"),int(groups.size()),box.data());gl.Uniform4iv(at("group_info"),int(groups.size()),info.data());
++        gl.Uniform1i(at("people"),map.people);gl.Uniform1i(at("shades"),map.shades);
++        if(picture && map.people) {
++            gl.Uniform4fv(at("person_art"),map.people,sheet_place.data());gl.Uniform4fv(at("person_at"),map.people,person_place.data());
 +        }
-+        gl.Uniform2fv(at("slide"),int(slide.size()/2),slide.data());
++        if(picture && map.shades)gl.Uniform4fv(at("shade_spot"),map.shades,shade_place.data());
 +        gl.Uniform3f(at("sun_color"),map.sun_color[0],map.sun_color[1],map.sun_color[2]);
 +        gl.Uniform3f(at("ambient_color"),map.ambient[0],map.ambient[1],map.ambient[2]);
 +        const auto four=[&](const char* n,const float* v){gl.Uniform4f(at(n),v[0],v[1],v[2],v[3]);};
@@ -844,7 +865,7 @@ index a293cc4..4c82739 100644
 +        gl.Uniform1f(at("camera_shift"),map.camera_shift);
 +        gl.Viewport(0,0,int(result.w),int(result.h));gl.Enable(GL_SCISSOR_TEST);gl.Scissor(0,0,int(result.w),int(result.h));
 +        gl.DrawArrays(GL_TRIANGLES,0,3);
-+        if(picture && map.mote_amount>0) {
++        if(picture) {
 +            if(!g.mote_program)g.mote_program=link(mote_vertex_source,mote_fragment_source,"motes");
 +            if(g.mote_program) {
 +                const auto to=[&](const char* n){return gl.GetUniformLocation(g.mote_program,n);};
@@ -854,9 +875,17 @@ index a293cc4..4c82739 100644
 +                gl.UseProgram(g.mote_program);
 +                gl.Uniform2fv(to("eye"),1,std::array<GLfloat,2>{eye_x,eye_y}.data());
 +                gl.Uniform2fv(to("view"),1,std::array<GLfloat,2>{float(w),float(h)}.data());
-+                gl.Uniform1f(to("seconds"),seconds);gl.Uniform1i(to("kind"),map.motes);gl.Uniform1f(to("amount"),map.mote_amount);
++                gl.Uniform1f(to("seconds"),seconds);gl.Uniform1f(to("amount"),map.mote_amount);
++                gl.Uniform2fv(to("map_size"),1,std::array<GLfloat,2>{float(map.map_w),float(map.map_h)}.data());
++                gl.Uniform4f(to("camera"),map.camera[0],map.camera[1],map.camera[2],map.camera[3]);
++                gl.Uniform1f(to("camera_shift"),map.camera_shift);
++                gl.Uniform1i(to("world_ground"),5);
 +                gl.Enable(GL_BLEND);gl.BlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
-+                gl.DrawArrays(GL_TRIANGLES,0,6*(map.motes==3 ? 90 : map.motes==4 ? 26 : 34));
++                const auto put=[&](int kind,int total){gl.Uniform1i(to("kind"),kind);gl.DrawArrays(GL_TRIANGLES,0,6*total);};
++                if(!map.night && map.season!=3)put(6,7);
++                if(!map.night && (map.season==1 || map.season==2))put(5,4);
++                if(!map.night)put(7,5);
++                put(map.motes,map.motes==3 ? 90 : map.motes==4 ? 26 : 34);
 +                gl.BlendFuncSeparate(GLenum(was[0]),GLenum(was[1]),GLenum(was[2]),GLenum(was[3]));gl.Disable(GL_BLEND);
 +            }
 +        }
@@ -1000,7 +1029,7 @@ index a293cc4..4c82739 100644
  bool HdGpuRenderer::readback_native(std::vector<uint8_t>& rgb) {
      if(!impl_ || !impl_->native_output)return false;
      auto& s=*impl_;
-@@ -1059,7 +1706,11 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
+@@ -1059,7 +1735,11 @@ SDL_Texture* HdGpuRenderer::render(const gba::GbaHighResolutionFrame::DrawFrame&
  #if defined(GBARECOMP_NATIVE_DRAW_JOBS)
  SDL_Texture* HdGpuRenderer::render_native(const gba::GbaNativeDrawFrame&,const runtime::ColorLut*,unsigned,unsigned,unsigned,unsigned,unsigned,const gba::GbaNativeDrawFrame*,const MarginScene*,unsigned){return nullptr;}
  SDL_Texture* HdGpuRenderer::native_display(const runtime::ColorLut*){return nullptr;}
@@ -1013,10 +1042,10 @@ index a293cc4..4c82739 100644
  bool HdGpuRenderer::readback(std::vector<uint8_t>&,unsigned&,unsigned&){return false;}
  unsigned HdGpuRenderer::width()const{return 0;}unsigned HdGpuRenderer::height()const{return 0;}
 diff --git a/src/runtime/hd_gpu_renderer.h b/src/runtime/hd_gpu_renderer.h
-index d7fe6e8..6ac46fb 100644
+index d7fe6e8..8b92a2d 100644
 --- a/src/runtime/hd_gpu_renderer.h
 +++ b/src/runtime/hd_gpu_renderer.h
-@@ -7,6 +7,44 @@ struct SDL_Renderer;
+@@ -7,6 +7,55 @@ struct SDL_Renderer;
  struct SDL_Texture;
  namespace gba { class GbaNativeDrawFrame; }
  namespace gbarecomp {
@@ -1050,6 +1079,17 @@ index d7fe6e8..6ac46fb 100644
 +    int bases[3]{};
 +    const uint8_t* plants=nullptr;
 +    const uint8_t* feet=nullptr;
++    // The people of the map, also outside the screen. Alpha 254 marks a pixel
++    // that a canopy covers in the original view.
++    struct Person { int art_x,art_y,w,h,x,y,foot,dx,dy;bool player,ground; };
++    struct Shade { int x,y,dx,dy,half,height; };
++    static constexpr int cast_size=512,cast_max=48;
++    const uint8_t* cast_art=nullptr;
++    int people=0,shades=0;
++    Person person[cast_max]{};
++    Shade shade[cast_max]{};
++    int season=0;
++    bool night=false;
 +    float air[4]{},wind[4]{};
 +    int motes=0;                            // what floats in the air
 +    float mote_amount=0;
@@ -1061,7 +1101,7 @@ index d7fe6e8..6ac46fb 100644
  namespace runtime { class ColorLut; }
  
  // GPU consumer of immutable presentation jobs. GL symbols are loaded from SDL;
-@@ -38,6 +76,12 @@ public:
+@@ -38,6 +87,12 @@ public:
                                 const MarginScene* scene = nullptr,
                                 unsigned previous_weight = 32768);
      SDL_Texture* native_display(const runtime::ColorLut*);
@@ -1361,18 +1401,24 @@ index 31a2ad1..30e1a90 100644
  )GLSL";
 diff --git a/src/runtime/stage_shader.h b/src/runtime/stage_shader.h
 new file mode 100644
-index 0000000..f682fcd
+index 0000000..be0a9c2
 --- /dev/null
 +++ b/src/runtime/stage_shader.h
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,505 @@
 +#pragma once
 +// The tilted camera. It films a stage made from the whole map, so it can stand back and
 +// look far. `world_plate` is the drawn map, `world_ground` only its floor, both in map
 +// space. Every standing object faces the lens on the depth of the row where it stands.
-+// Sprites come from the game's own frame (`scene_plane`). Uses hd2d_common.
++// People come from a sheet of their own (`cast_plane`, smoothed in `art_plane`), so they
++// exist outside the original screen too. Uses hd2d_common.
 +inline constexpr const char* stage_fragment_source=R"GLSL(
 +uniform sampler2D world_plate, world_ground, shade_plane, search_plane, picture_plane;
 +uniform usampler2D sway_map, feet_map;
++uniform sampler2D cast_plane;
++uniform int people, shades;
++uniform vec4 person_art[48];    // place and size in the sheet
++uniform vec4 person_at[48];     // map corner, row of the feet, 0 plain 1 player 2 flat on the ground
++uniform vec4 shade_spot[48];    // map point, half width, height of the owner
 +uniform vec2 eye;          // map point at the native origin of the shown frame
 +uniform float seconds;
 +uniform vec4 air;          // xyz: color of the distance, w: clouds and sun beams
@@ -1407,13 +1453,21 @@ index 0000000..f682fcd
 +    float rise=camera.x-s.y*camera.y/camera.z;
 +    return rise<=0.02 ? -4000.0 : frame().y*0.5-s.y/rise;
 +}
-+// Wind bends a plant from its foot: nothing at the ground, most at the top.
++// Gusts cross the land from right to left, as wide fronts.
++float gust(vec2 m) {
++    float front=noise(vec2((m.x+seconds*58.0)*0.0085,m.y*0.0045+seconds*0.03));
++    return 0.30+1.15*smoothstep(0.38,0.78,front);
++}
++// Wind bends a plant from its foot: nothing at the ground, most at the top. Each row of
++// plants has its own pace, and neighbors are out of step.
 +float bend(float x,float line,float h,int kind) {
-+    float gust=0.55+0.45*sin(seconds*0.55+x*0.011+line*0.017);
-+    float swing=sin(seconds*1.7+x*0.021+line*0.31)*gust;
-+    float leaves=sin(seconds*4.3+x*0.33+h*0.41)*min(h/18.0,1.0);
-+    float reach=kind==2 ? 0.105*h : 0.034*h;
-+    return (swing*reach+leaves*(kind==2 ? 0.25 : 0.42))*wind.x;
++    float own=fract(sin(line*12.9898)*43758.5453),phase=noise(vec2(x*0.016,line*0.61))*9.0+own*6.283;
++    float force=gust(vec2(x,line));
++    float swing=sin(seconds*(kind==2 ? 2.6+own*1.2 : 1.15+own*0.75)+phase)+0.35*sin(seconds*2.9+phase*2.3);
++    float leaves=sin(seconds*(3.6+own*1.4)+x*0.33+h*0.41)*min(h/18.0,1.0);
++    float reach=kind==2 ? 0.095*h : 0.027*h;
++    // A gust also pushes the plant to one side for as long as it lasts.
++    return ((swing*reach-reach*0.9*max(force-0.5,0.0))*force+leaves*(kind==2 ? 0.20 : 0.36)*(0.5+force))*wind.x;
 +}
 +int sway_at(vec2 m) {
 +    ivec2 c=ivec2(floor(m))/8,size=textureSize(sway_map,0);
@@ -1422,23 +1476,28 @@ index 0000000..f682fcd
 +}
 +int stands(ivec2 m,int line) { int h=map_height(m);return h!=0 && m.y+h==line ? 1 : 0; }
 +// Map point of the object that stands just above `line`, if it covers this ray. Else x is -1.
-+vec2 standing(vec2 s,int line) {
++// `cover` is how much of the pixel it takes at its outline.
++vec2 standing(vec2 s,int line,out float cover) {
++    cover=1.0;
 +    vec3 u=upright(s,float(line)-eye.y);
 +    if(u.y<0.0 || u.y>=float(tallest))return vec2(-1.0);
 +    vec2 m=vec2(fold(u.x+eye.x),float(line)-u.y);
 +    int kind=sway_at(m);
-+    if(kind!=0)m.x-=bend(m.x,float(line),u.y,kind);
++    if(kind==1 || kind==2)m.x-=bend(m.x,float(line),u.y,kind);
 +    ivec2 n=ivec2(floor(m));
 +    bool hard=crisp!=0 || pass_id==1;
 +    if(hard && stands(n,line)==0)return vec2(-1.0);
 +    if(hard)return m;
 +    ivec2 o=ivec2(floor(m-0.5));
-+    int near=stands(o,line)+stands(o+ivec2(1,0),line)+stands(o+ivec2(0,1),line)+stands(o+ivec2(1,1),line);
-+    if(near==4)return m;
-+    if(near==0)return vec2(-1.0);
++    vec4 k=vec4(stands(o,line),stands(o+ivec2(1,0),line),stands(o+ivec2(0,1),line),stands(o+ivec2(1,1),line));
++    if(k==vec4(1.0))return m;
++    if(k==vec4(0.0))return vec2(-1.0);
 +    vec3 under=art_at(world_ground,m);
-+    if(all(lessThan(under,vec3(0.02))))return stands(n,line)==1 ? m : vec2(-1.0);
-+    return distance(art_at(world_plate,m),under)>0.04 ? m : vec2(-1.0);
++    vec2 f=fract(m-0.5);
++    float part=mix(mix(k.x,k.y,f.x),mix(k.z,k.w,f.x),f.y);
++    if(all(lessThan(under,vec3(0.02))))cover=smoothstep(0.35,0.65,part);
++    else cover=smoothstep(0.05,0.24,distance(art_at(world_plate,m),under))*smoothstep(0.12,0.50,part);
++    return cover>0.02 ? m : vec2(-1.0);
 +}
 +void search_pass() {
 +    vec2 s=lens_point(gl_FragCoord.xy*frame()/vec2(target_size));
@@ -1456,7 +1515,8 @@ index 0000000..f682fcd
 +        for(int b=7;b>=0;--b) {
 +            int line=k*8+b;
 +            if((bits>>uint(b)&1u)==0u || line<=last || line>first)continue;
-+            if(standing(s,line).x>=0.0){result=vec4(float((line+1)&255)/255.0,float((line+1)>>8)/255.0,0.0,1.0);return;}
++            float cover;
++            if(standing(s,line,cover).x>=0.0){result=vec4(float((line+1)&255)/255.0,float((line+1)>>8)/255.0,0.0,1.0);return;}
 +        }
 +    }
 +    result=vec4(0.0,0.0,0.0,1.0);
@@ -1471,7 +1531,7 @@ index 0000000..f682fcd
 +        ivec2 q=ivec2(floor(float(m.x)+0.5+sun.x*t),floor(line+0.5+sun.y*t-t));
 +        if(q.y<0 || q.x<0)break;
 +        int h=map_height(q);
-+        if(h>2 && abs(float(q.y+h-1)-(line+sun.y*t))<=1.5){dark=1.0;plant=float(sway_at(vec2(q)));break;}
++        if(h>2 && abs(float(q.y+h-1)-(line+sun.y*t))<=1.5){dark=1.0;plant=float(min(sway_at(vec2(q)),2));break;}
 +    }
 +    if(own==0)for(int i=1;i<9;++i) {
 +        int h=map_height(m-ivec2(0,i));
@@ -1497,16 +1557,37 @@ index 0000000..f682fcd
 +    float lamp=smoothstep(0.45,0.8,raw.r)*smoothstep(0.10,0.42,raw.r-raw.b)*sun.w;
 +    return mix(lit_color,raw*vec3(1.35,1.12,0.80),lamp);
 +}
-+bool person(int g,vec2 p,out vec3 c) {
-+    c=vec3(0.0);
-+    if(any(lessThan(p,vec2(group_box[g].xy)-1.0)) || any(greaterThan(p,vec2(group_box[g].zw)+1.0)))return false;
-+    ivec2 n=ivec2(floor(p));
-+    if(crisp!=0){c=texelFetch(scene_plane,inside(n),0).rgb;return member(g,n)==1;}
-+    ivec2 o=ivec2(floor(p-0.5));
-+    int near=member(g,o)+member(g,o+ivec2(1,0))+member(g,o+ivec2(0,1))+member(g,o+ivec2(1,1));
-+    if(near==0)return false;
-+    c=texture(art_plane,p/frame()).rgb;
-+    return near==4 || distance(c,art_at(world_plate,p+vec2(map_origin)))>0.04;
++// Pixel of a figure at `p`, from its corner. `open_air` is false under a canopy.
++vec4 person(int g,vec2 p,out bool open_air) {
++    open_air=true;
++    vec4 a=person_art[g];
++    if(any(lessThan(p,vec2(-0.75))) || any(greaterThan(p,a.zw+0.75)))return vec4(0.0);
++    vec4 own=texelFetch(cast_plane,ivec2(a.xy+clamp(floor(p),vec2(0.0),a.zw-1.0)),0);
++    open_air=int(own.a*255.0+0.5)!=254;
++    if(crisp!=0)return vec4(own.rgb,all(greaterThanEqual(p,vec2(0.0))) && all(lessThan(p,a.zw)) ? step(0.5,own.a) : 0.0);
++    // Four samples inside one pixel of the picture give the outline its soft step.
++    vec4 c=vec4(0.0);vec2 size=vec2(textureSize(art_plane,0))*0.25;
++    for(int i=0;i<4;++i) {
++        vec4 t=texture(art_plane,(a.xy+p+(vec2(float(i&1),float(i>>1))-0.5)*0.16)/size);
++        c+=vec4(t.rgb*t.a,t.a);
++    }
++    return c.a>0.0 ? vec4(c.rgb/c.a,c.a*0.25) : vec4(0.0);
++}
++// x: shadow away from the sun, y: dark spot right under the feet. Neither follows the pose.
++vec2 figure_shade(vec2 m) {
++    vec2 dark=vec2(0.0);
++    vec2 way=-sun.xy;float slope=length(way);way/=max(slope,0.001);
++    for(int g=0;g<shades;++g) {
++        vec2 d=m-shade_spot[g].xy;
++        if(abs(d.x)>56.0 || abs(d.y)>30.0)continue;
++        float half_width=shade_spot[g].z,reach=min(shade_spot[g].w*slope,26.0);
++        dark.y=max(dark.y,1.0-smoothstep(0.30,1.12,length(d/vec2(half_width*1.05,half_width*0.52))));
++        float t=clamp(dot(d,way)/reach,0.0,1.0);
++        vec2 off=(d-way*reach*t)*vec2(1.0,1.45);
++        float wide=half_width*mix(0.74,0.60,t),soft=mix(1.4,4.0,t);
++        dark.x=max(dark.x,(1.0-smoothstep(wide-soft,wide+soft,length(off)))*mix(0.95,0.45,t));
++    }
++    return dark;
 +}
 +bool watery(vec3 c) { return c.b>c.r*1.22 && c.b>0.42 && c.g>c.r*0.95; }
 +vec3 floor_color(vec2 m,out bool water) {
@@ -1528,117 +1609,109 @@ index 0000000..f682fcd
 +    }
 +    return c;
 +}
-+vec3 floor_light(vec2 at,out float row) {
++vec3 floor_light(vec2 at) {
 +    vec2 m=at+eye;
 +    bool water;
 +    vec3 raw=floor_color(m,water);
 +    vec4 s=shade_at(m);
 +    if(s.b>0.05)s=shade_at(m+vec2(sin(seconds*1.7+m.x*0.021)*1.6*wind.x*s.b,0.0));
 +    float cloud=clouds(m);
-+    float dark=max(s.r,people_shadow(at))*sun.z;
++    vec2 figure=figure_shade(m);
++    float dark=max(s.r,figure.x)*sun.z;
 +    dark=max(dark,cloud*0.55*sun.z);
-+    vec3 c=light_up(raw,dark,1.0-0.42*s.g);
++    vec3 c=light_up(raw,dark,1.0-0.42*s.g)*(1.0-0.46*figure.y);
 +    if(water) {
 +        // Glints ride the ripples. The sky tints the far water.
 +        float g=noise(vec2(m.x*0.34+seconds*0.7,m.y*0.95-seconds*0.35))*noise(vec2(m.x*0.21-seconds*0.5,m.y*0.6+seconds*0.6));
 +        c+=(sun_color*0.9+0.25)*smoothstep(0.46,0.62,g)*0.75*(1.0-dark);
 +    } else if(raw.g>raw.r*1.12 && raw.g>raw.b*1.5) {
-+        // Wind runs over the grass in bands.
-+        float band=noise(vec2(m.x*0.030-seconds*0.55,m.y*0.055-seconds*0.12));
-+        float blade=noise(vec2(m.x*0.55-seconds*1.4,m.y*0.9));
-+        c*=1.0+(smoothstep(0.45,0.85,band)*(0.5+blade)*0.17-0.035)*wind.x;
++        // The same gusts that bend the trees run over the grass.
++        float blade=noise(vec2(m.x*0.55+seconds*1.4,m.y*0.9));
++        c*=1.0+((gust(m)-0.55)*(0.5+blade)*0.17)*wind.x;
 +    }
-+    row=at.y;
 +    return glow_lamps(raw,c);
 +}
 +)GLSL"
 +R"GLSL(
-+// rgb: lit color, a: how far out of focus.
++// Distance and the end of the land dissolve in the air.
++vec3 airy(vec3 color,vec2 m) {
++    float beyond=max(max(-m.x,m.x-map_size().x),max(-m.y,m.y-map_size().y));
++    float far=(frame().y*0.5-m.y+eye.y)/frame().y;
++    return mix(color,air.rgb,max(smoothstep(0.9,2.2,far)*0.20,smoothstep(8.0,120.0,beyond)*0.92));
++}
++bool flowery(vec3 c) { return c.g>c.b*1.5 && c.g>0.25; }
++vec3 object_color(vec2 at,float line) {
++    vec3 raw=art_at(world_plate,at);
++    int kind=sway_at(at);
++    if(kind==3) {
++        // Flowers in a window box: only their own colors move.
++        vec2 off=vec2(sin(seconds*2.7+at.x*0.55)*0.9*gust(at),sin(seconds*3.4+at.x*0.9)*0.35)*wind.x;
++        vec3 moved=art_at(world_plate,at+off);
++        if(flowery(raw) || flowery(moved))raw=moved;
++    }
++    float h=line-at.y;
++    vec4 s4=shade_at(at);
++    float dark=max(s4.r*sun.z,clouds(vec2(at.x,line))*0.55*sun.z);
++    vec3 color=light_up(raw,dark,mix(0.66,1.20,smoothstep(0.0,58.0,h)));
++    if(kind==1 || kind==2) {
++        // Light flickers between moving leaves.
++        float leaf=noise(vec2(at.x*0.42+seconds*0.9,at.y*0.42-seconds*0.5));
++        color*=1.0+(leaf-0.5)*0.16*wind.x*(0.5+gust(at));
++    }
++    return airy(glow_lamps(raw,color),vec2(at.x,line));
++}
 +void picture_pass() {
 +    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size),s=lens_point(q);
 +    ivec2 size=textureSize(search_plane,0),center=ivec2(floor(q));
-+    int best=-1,who=-1;vec2 at=vec2(0.0);
++    // The nearest object on this ray, and the next one behind it for the soft outline.
++    int best=-1,next=-1;vec2 at=vec2(0.0),next_at=vec2(0.0);float cover=0.0,next_cover=0.0;
 +    for(int i=0;i<9;++i) {
 +        vec4 t=texelFetch(search_plane,clamp(center+ivec2(i%3-1,i/3-1),ivec2(0),size-1),0);
 +        int line=int(t.r*255.0+0.5)+int(t.g*255.0+0.5)*256-1;
-+        if(line<=best)continue;
-+        vec2 p=standing(s,line);
-+        if(p.x>=0.0){best=line;at=p;}
++        if(line<=next || line==best)continue;
++        float c;vec2 p=standing(s,line,c);
++        if(p.x<0.0)continue;
++        if(line>best){next=best;next_at=at;next_cover=cover;best=line;at=p;cover=c;}
++        else {next=line;next_at=p;next_cover=c;}
 +    }
-+    float row=ground_row(s),shown=best>=0 ? float(best)-eye.y : -9999.0;
++    float row=ground_row(s);
 +    vec2 floor_at=vec2(frame().x*0.5+s.x*depth_of(row),row);
-+    vec3 color=vec3(0.0),c;
-+    float front=shown;vec2 person_at=vec2(0.0);vec3 veiled=vec3(-1.0);float shown_over=0.55;
-+    for(int g=0;g<group_count;++g) {
-+        float foot=float(group_info[g].z);
-+        if(group_info[g].z==0) {
-+            if(best<0 && who<0 && person(g,floor_at-slide[g+1],c)){who=g;color=c;person_at=floor_at-slide[g+1];}
-+            continue;
-+        }
-+        foot+=slide[g+1].y;
-+        bool behind=foot<front-0.75;
-+        if(behind && who>=0)continue;
-+        vec3 u=upright(s,foot);
-+        if(u.y<0.0 || u.y>=float(tallest))continue;
-+        vec2 p=vec2(u.x-slide[g+1].x,float(group_info[g].z)-u.y);
-+        if(person(g,p,c)) {
-+            if(behind) {
-+                // Where the game itself shows this sprite over the object, so does the stage.
-+                ivec2 m=ivec2(floor(p))+map_origin;
-+                int up=map_height(m);
-+                veiled=c;
-+                shown_over=up!=0 && m.y+up>group_info[g].z+map_origin.y ? 1.0 : 0.55;
-+            }
-+            else {who=g;front=foot;color=c;person_at=p;}
-+        }
++    vec3 color=vec3(0.0);
++    if(cover<1.0) {
++        if(next_cover<1.0)color=airy(floor_light(floor_at),floor_at+eye);
++        if(next>=0)color=mix(color,object_color(next_at,float(next)),next_cover);
 +    }
-+    float place=row;
-+    if(who>=0) {
-+        int foot=group_info[who].z;
-+        vec2 base=vec2(0.5*float(group_box[who].x+group_box[who].z),foot==0 ? person_at.y : float(foot)+1.5)+slide[who+1]+eye;
++    if(best>=0)color=mix(color,object_color(at,float(best)),cover);
++    if(cover<0.5)best=next;                       // for the people: what mostly fills this pixel
++    // From the back to the front.
++    for(int g=0;g<people;++g) {
++        vec4 it=person_at[g];
++        bool flat_one=it.w>1.5,open_air;
++        if(flat_one && best>=0)continue;
++        vec2 p=floor_at+eye-it.xy;
++        float up=0.0;
++        if(!flat_one) {
++            vec3 u=upright(s,it.z-eye.y);
++            if(u.y<-14.0 || u.y>=128.0)continue;
++            p=vec2(u.x+eye.x-it.x,it.z-u.y-it.y);
++            up=u.y;
++        }
++        vec4 c=person(g,p,open_air);
++        if(c.a<=0.0)continue;
++        if(best>=0 && it.z<float(best)-0.75) {
++            // The original view shows this pixel over that object, so the stage does too. What
++            // only the tilt hides stays half visible.
++            ivec2 m=ivec2(floor(it.xy+p));
++            int object=map_height(m);
++            if(!open_air)c.a*=it.w>0.5 ? 0.55 : 0.0;
++            else if(object==0 || float(m.y+object)<=it.z)c.a*=0.55;
++        }
++        vec2 base=vec2(it.x+0.5*person_art[g].z,it.z+1.5);
 +        float dark=max(shade_at(base).r,clouds(base)*0.55)*sun.z*0.55;
-+        // Rim of sunlight on the side of the sun.
-+        float height=foot==0 ? 0.5 : clamp((float(foot)-person_at.y)/30.0,0.0,1.0);
-+        color=light_up(color,dark,0.94+0.16*height);
-+        if(foot!=0)place=front;
-+    } else if(best>=0) {
-+        vec3 raw=art_at(world_plate,at);
-+        float h=float(best)-at.y;
-+        vec4 s4=shade_at(at);
-+        float dark=max(s4.r*sun.z,clouds(vec2(at.x,float(best)))*0.55*sun.z);
-+        color=light_up(raw,dark,mix(0.66,1.20,smoothstep(0.0,58.0,h)));
-+        if(sway_at(at)!=0) {
-+            // Light flickers between moving leaves.
-+            float leaf=noise(vec2(at.x*0.42+seconds*0.9,at.y*0.42-seconds*0.5));
-+            color*=1.0+(leaf-0.5)*0.16*wind.x;
-+        }
-+        color=glow_lamps(raw,color);
-+        // Nobody gets lost behind a tree or a house.
-+        if(veiled.r>=0.0)color=mix(color,light_up(veiled,0.0,1.0),shown_over);
-+        place=shown;
-+    } else color=floor_light(floor_at,place);
-+    // Distance and the end of the land dissolve in the air.
-+    vec2 m=vec2(who>=0 || best<0 ? floor_at.x : at.x-eye.x,place)+eye;
-+    float beyond=max(max(-m.x,m.x-map_size().x),max(-m.y,m.y-map_size().y));
-+    float far=(frame().y*0.5-place)/frame().y;
-+    float haze=smoothstep(0.60,1.75,far)*0.50;
-+    haze=max(haze,smoothstep(8.0,120.0,beyond)*0.92);
-+    color=mix(color,air.rgb,haze);
-+    float focus=(lens.x-place)/frame().y;
-+    float blur=clamp(max((focus-0.38)*1.5,(-focus-0.40)*1.9),0.0,1.0)*lens.y;
-+    result=vec4(color,blur);
-+}
-+// Small picture for depth of field. Sharp neighbors do not bleed into the blur.
-+void soften(ivec2 way,bool first) {
-+    vec2 step=vec2(way)/vec2(target_size),p=gl_FragCoord.xy/vec2(target_size);
-+    vec4 here=texture(soft_plane,p),sum=vec4(0.0);float total=0.0;
-+    for(int i=-5;i<=5;++i) {
-+        vec4 c=texture(soft_plane,p+step*float(i));
-+        float w=exp(-float(i*i)/9.0)*(0.06+c.a);
-+        sum+=vec4(c.rgb,c.a)*w;total+=w;
++        c.rgb=light_up(c.rgb,dark,0.94+0.16*clamp(up/30.0,0.0,1.0));
++        color=mix(color,airy(c.rgb,base),c.a);
 +    }
-+    result=sum/total;
-+    result.a=max(result.a*0.85,here.a);
++    result=vec4(color,1.0);
 +}
 +void bloom(ivec2 way,bool first) {
 +    vec2 step=vec2(way)/vec2(target_size),p=gl_FragCoord.xy/vec2(target_size);
@@ -1661,12 +1734,30 @@ index 0000000..f682fcd
 +    c.rgb=fade>=0 ? mix(c.rgb,vec3(1.0),float(fade)/16.0) : mix(c.rgb,vec3(0.0),float(-fade)/16.0);
 +    return mix(below,c.rgb,c.a);
 +}
++// Antialiasing of the whole scene: finds the direction of an edge by its brightness and
++// averages along it. Flat areas and the drawing inside them stay as they are.
++vec3 antialiased(vec2 p) {
++    vec2 px=1.0/vec2(target_size),v=p*px;
++    const vec3 weight=vec3(0.30,0.59,0.11);
++    vec3 center=texture(picture_plane,v).rgb;
++    float m=dot(center,weight);
++    float a=dot(texture(picture_plane,v+vec2(-1.0,-1.0)*px).rgb,weight),b=dot(texture(picture_plane,v+vec2(1.0,-1.0)*px).rgb,weight);
++    float c=dot(texture(picture_plane,v+vec2(-1.0,1.0)*px).rgb,weight),d=dot(texture(picture_plane,v+vec2(1.0,1.0)*px).rgb,weight);
++    float low=min(m,min(min(a,b),min(c,d))),high=max(m,max(max(a,b),max(c,d)));
++    if(high-low<max(0.045,high*0.11))return center;
++    vec2 way=vec2((c+d)-(a+b),(a+c)-(b+d));
++    float ease=max((a+b+c+d)*0.03,0.008);
++    way=clamp(way/(min(abs(way.x),abs(way.y))+ease),-6.0,6.0)*px;
++    vec3 near=0.5*(texture(picture_plane,v-way/6.0).rgb+texture(picture_plane,v+way/6.0).rgb);
++    vec3 wide=near*0.5+0.25*(texture(picture_plane,v-way*0.5).rgb+texture(picture_plane,v+way*0.5).rgb);
++    float w=dot(wide,weight);
++    return w<low || w>high ? near : wide;
++}
 +void final_pass() {
 +    vec2 q=gl_FragCoord.xy*frame()/vec2(target_size),v=q/frame();
 +    int code=int(texelFetch(full_plane,inside(ivec2(q)),0).a*255.0+0.5);
 +    if(code>=192 && code<208){result=vec4(crisp!=0 ? texelFetch(full_plane,inside(ivec2(q)),0).rgb : texture(text_plane,v).rgb,1.0);return;}
-+    vec4 sharp=texelFetch(picture_plane,ivec2(gl_FragCoord.xy),0),soft=texture(soft_plane,v);
-+    vec3 c=mix(sharp.rgb,soft.rgb,smoothstep(0.02,0.55,max(sharp.a,soft.a*0.9)));
++    vec3 c=crisp!=0 ? texelFetch(picture_plane,ivec2(gl_FragCoord.xy),0).rgb : antialiased(gl_FragCoord.xy);
 +    c+=texture(glow_plane,v).rgb*lens.z*(1.0-0.75*min(max(c.r,max(c.g,c.b)),1.0));
 +    // Sun beams come down from the upper left and drift.
 +    float across=v.x*1.55-v.y*0.95+eye.x*0.0016;
@@ -1691,10 +1782,8 @@ index 0000000..f682fcd
 +    if(pass_id==0)shade_pass();
 +    else if(pass_id==1)search_pass();
 +    else if(pass_id==2)picture_pass();
-+    else if(pass_id==3)soften(ivec2(1,0),true);
-+    else if(pass_id==4)soften(ivec2(0,1),false);
-+    else if(pass_id==5)bloom(ivec2(1,0),true);
-+    else if(pass_id==6)bloom(ivec2(0,1),false);
++    else if(pass_id==3)bloom(ivec2(1,0),true);
++    else if(pass_id==4)bloom(ivec2(0,1),false);
 +    else final_pass();
 +}
 +)GLSL";
@@ -1725,54 +1814,108 @@ index 0000000..f682fcd
 +    result=vec4(0.0,0.0,0.0,1.0);
 +}
 +)GLSL";
-+// Pollen, petals, leaves, snow and fireflies: six vertices each, placed by number and time.
++// What moves in the air: six vertices each, placed by number and time.
 +inline constexpr const char* mote_vertex_source=R"GLSL(
-+uniform vec2 eye, view;
-+uniform float seconds;
-+uniform int kind;          // 0 pollen, 1 petals, 2 leaves, 3 snow, 4 fireflies
++uniform vec2 eye, view, map_size;
++uniform float seconds, camera_shift;
++uniform vec4 camera;
++uniform sampler2D world_ground;
++uniform int kind;          // 0 pollen, 1 petals, 2 leaves, 3 snow, 4 fireflies, 5 dragonflies, 6 butterflies, 7 birds
 +uniform float amount;
 +out vec2 spot;
 +out vec4 tint;
++out float flap;
 +float h(float n) { return fract(sin(n*91.345)*47453.5453); }
++// Shown place of a point over the map, and its size there.
++vec3 seen(vec3 m) {
++    float row=m.y-eye.y-view.y*0.5,depth=1.0-camera.y*row/camera.z;
++    vec2 s=vec2(m.x-eye.x-view.x*0.5,m.z-camera.x*row)/depth;
++    return vec3(view.x*0.5+s.x*camera.w,view.y*0.5+camera_shift-s.y*camera.w,camera.w/depth);
++}
 +void main() {
 +    int i=gl_VertexID/6,k=gl_VertexID-i*6;
-+    float n=float(i)+1.0,near=0.35+1.15*h(n*3.1);
-+    vec2 drift=kind==3 ? vec2(-9.0,26.0) : kind==0 || kind==4 ? vec2(-5.0,-2.5) : vec2(-20.0,13.0);
-+    float t=seconds+h(n)*90.0;
-+    vec2 span=view+40.0;
-+    vec2 p=vec2(h(n*1.7),h(n*2.3))*span*3.0-eye*near+drift*(0.6+0.8*h(n*5.0))*near*t;
-+    p+=vec2(sin(t*0.9+n),cos(t*0.7+n*2.0))*(kind==4 ? 11.0 : 5.0);
-+    p=mod(p,span)-20.0;
-+    float size=(kind==1 || kind==2 ? 1.5 : kind==4 ? 1.9 : 1.05)*near;
++    float n=float(i)+1.0,t=seconds+h(n)*90.0;
 +    vec2 corner=vec2(k==1 || k==2 || k==4 ? 1.0 : -1.0,k==2 || k==4 || k==5 ? 1.0 : -1.0);
-+    spot=corner;
-+    float turn=t*1.8*(h(n*7.0)-0.5)*2.0;
-+    if(kind==1 || kind==2)corner=mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*(corner*vec2(1.0,0.35+0.5*abs(sin(t*2.1+n))));
++    vec2 p;vec3 c;float size,a;
++    spot=corner;flap=0.0;
++    if(kind==5 || kind==6) {
++        // They live around a point of the map, over green ground.
++        vec2 span=vec2(420.0,330.0),home=(vec2(h(n*1.7),h(n*2.3))+floor((eye-60.0)/span))*span;
++        home+=span*vec2(lessThan(home,eye-60.0));
++        vec3 ground=texture(world_ground,home/map_size).rgb;
++        bool inside=all(greaterThan(home,vec2(0.0))) && all(lessThan(home,map_size)) && ground.g>ground.r*1.05 && ground.g>ground.b*1.3;
++        vec2 way;float high;
++        if(kind==6) {
++            way=vec2(sin(t*0.37)*24.0+sin(t*1.13+n)*8.0,sin(t*0.29+n*2.0)*14.0);high=13.0+5.0*sin(t*1.9+n)+4.0*sin(t*0.6);
++            flap=abs(sin(t*9.0))*0.62+0.38;size=3.0;
++            float hue=h(n*4.3);
++            c=hue<0.34 ? vec3(1.0,0.92,0.42) : hue<0.67 ? vec3(0.98,0.98,1.0) : vec3(0.50,0.72,1.0);
++        } else {
++            // Dragonflies stop in the air and dart to the next place.
++            float turn=t*0.55,step=floor(turn),go=smoothstep(0.0,0.16,fract(turn));
++            way=mix(vec2(h(step+n),h(step*1.7+n)),vec2(h(step+1.0+n),h((step+1.0)*1.7+n)),go)*vec2(70.0,40.0)-vec2(35.0,20.0);
++            high=17.0+sin(t*2.3)*1.2;flap=0.5+0.5*sin(t*40.0);size=3.0;c=vec3(0.80,0.26,0.16);
++        }
++        vec3 v=seen(vec3(home+way,high));
++        p=v.xy;size*=v.z;a=inside ? 0.95 : 0.0;
++    } else if(kind==7) {
++        // Now and then a small flock crosses the sky.
++        float turn=seconds/23.0,serial=floor(turn),go=fract(turn)*23.0/9.0;
++        float side=h(serial)<0.5 ? -1.0 : 1.0,place=float(i)-2.0;
++        p=vec2(view.x*(0.5+side*(go-0.5)*1.35)-side*abs(place)*11.0,view.y*(0.08+0.12*h(serial*3.0))+place*7.0-go*22.0+sin(seconds*1.3+n)*1.5);
++        flap=0.30+0.70*sin(seconds*(7.0+h(n))+n);
++        size=3.4;c=vec3(0.17,0.19,0.27);a=go<1.0 && float(i)<3.0+2.0*h(serial*5.0) ? 0.85 : 0.0;
++    } else {
++        float near=0.35+1.15*h(n*3.1);
++        vec2 drift=kind==3 ? vec2(-9.0,26.0) : kind==0 || kind==4 ? vec2(-5.0,-2.5) : vec2(-24.0,12.0);
++        vec2 span=view+40.0;
++        float carried=t+(kind==1 || kind==2 ? 1.7*sin(seconds*0.5)+0.5*sin(seconds*0.23) : 0.0);
++        p=vec2(h(n*1.7),h(n*2.3))*span*3.0-eye*near+drift*(0.6+0.8*h(n*5.0))*near*carried;
++        p+=vec2(sin(t*0.9+n),cos(t*0.7+n*2.0))*(kind==4 ? 11.0 : 5.0);
++        p=mod(p,span)-20.0;
++        size=(kind==1 || kind==2 ? 1.5 : kind==4 ? 1.9 : 1.05)*near;
++        float turn=t*1.8*(h(n*7.0)-0.5)*2.0;
++        if(kind==1 || kind==2)corner=mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*(corner*vec2(1.0,0.35+0.5*abs(sin(t*2.1+n))));
++        c=kind==0 ? vec3(1.0,0.96,0.72) : kind==1 ? mix(vec3(1.0,0.62,0.76),vec3(1.0,0.86,0.92),h(n*4.0)) :
++          kind==2 ? mix(vec3(0.95,0.42,0.10),vec3(0.98,0.74,0.18),h(n*4.0)) : kind==3 ? vec3(0.96,0.98,1.0) : vec3(0.86,1.0,0.36);
++        a=(kind==4 ? pow(max(sin(t*1.3+n*3.0),0.0),2.0) : kind==0 ? 0.30+0.35*sin(t*1.1+n) : 0.88)*amount;
++    }
++    tint=vec4(c,max(a,0.0));
 +    p+=corner*size;
-+    vec3 c=kind==0 ? vec3(1.0,0.96,0.72) : kind==1 ? mix(vec3(1.0,0.62,0.76),vec3(1.0,0.86,0.92),h(n*4.0)) :
-+           kind==2 ? mix(vec3(0.95,0.42,0.10),vec3(0.98,0.74,0.18),h(n*4.0)) : kind==3 ? vec3(0.96,0.98,1.0) : vec3(0.86,1.0,0.36);
-+    float glow=kind==4 ? pow(max(sin(t*1.3+n*3.0),0.0),2.0) : kind==0 ? 0.30+0.35*sin(t*1.1+n) : 0.88;
-+    tint=vec4(c,max(glow,0.0)*amount);
 +    gl_Position=vec4(p/view*2.0-1.0,0.0,1.0);
 +}
 +)GLSL";
 +inline constexpr const char* mote_fragment_source=R"GLSL(
 +in vec2 spot;
 +in vec4 tint;
++in float flap;
 +uniform int kind;
 +void main() {
-+    float d=dot(spot,spot);
-+    float a=kind==1 || kind==2 ? 1.0-smoothstep(0.75,1.0,d) : exp(-d*2.8)*(1.0-smoothstep(0.8,1.0,d));
++    float d=dot(spot,spot),a;vec3 c=tint.rgb;
++    if(kind==6) {
++        vec2 w=vec2(abs(spot.x)/flap,spot.y);           // two pairs of wings that close
++        a=1.0-smoothstep(0.75,1.0,min(length((w-vec2(0.52,-0.28))/vec2(0.50,0.46)),length((w-vec2(0.42,0.36))/vec2(0.38,0.36))));
++        c*=0.70+0.30*flap;
++        float body=(1.0-smoothstep(0.05,0.13,abs(spot.x)))*(1.0-smoothstep(0.30,0.48,abs(spot.y)));
++        c=mix(c,vec3(0.30,0.22,0.20),body);a=max(a,body);
++    } else if(kind==7) {
++        float x=abs(spot.x),line=spot.y+x*flap*0.75-x*(1.0-x)*0.5;
++        a=(1.0-smoothstep(0.05,0.17,abs(line)-0.10*(1.0-x)))*(1.0-smoothstep(0.88,1.0,x));
++    } else if(kind==5) {
++        a=abs(spot.y)<0.11 && spot.x>-0.80 && spot.x<0.5 ? 1.0 : 0.0;
++        float wing=1.0-smoothstep(0.7,1.0,length((vec2(spot.x-0.2,abs(spot.y)-0.5))/vec2(0.20,0.46)));
++        if(a==0.0){a=wing*(0.62+0.20*flap);c=vec3(0.92,0.97,1.0);}
++    } else a=kind==1 || kind==2 ? 1.0-smoothstep(0.75,1.0,d) : exp(-d*2.8)*(1.0-smoothstep(0.8,1.0,d));
 +    a*=tint.a;
-+    result=vec4(tint.rgb*a,kind==0 || kind==4 ? a*0.25 : a);
++    result=vec4(c*a,kind==0 || kind==4 ? a*0.25 : a);
 +}
 +)GLSL";
 diff --git a/src/runtime/xbr_shader.h b/src/runtime/xbr_shader.h
 new file mode 100644
-index 0000000..4a97456
+index 0000000..937cbb8
 --- /dev/null
 +++ b/src/runtime/xbr_shader.h
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,220 @@
 +/*
 +   Hyllian's xBR-lv2 Shader
 +   
@@ -1805,14 +1948,15 @@ index 0000000..4a97456
 +#define lv2_cf 2.0
 +uniform sampler2D source_plane;
 +uniform int factor, portraits, fade;
-+uniform int part;   // 0 whole picture, 1 interface only
++uniform int part;   // 0 whole picture, 1 interface only, 2 figures with transparency
 +uniform sampler2D portrait0, portrait1;
 +uniform ivec2 portrait_at0, portrait_at1;
-+vec3 px_at(ivec2 p) {
-+    return texelFetch(source_plane,clamp(p,ivec2(0),textureSize(source_plane,0)-1),0).rgb;
++vec4 px_at(ivec2 p) {
++    vec4 c=texelFetch(source_plane,clamp(p,ivec2(0),textureSize(source_plane,0)-1),0);
++    return part==2 ? vec4(c.rgb,step(0.5,c.a)) : vec4(c.rgb,1.0);
 +}
 +const float coef         = 2.0;
-+const vec3 rgbw          = vec3(14.352, 28.176, 5.472);
++vec4 rgbw                = vec4(14.352, 28.176, 5.472, 0.0);
 +const vec4 eq_threshold  = vec4(15.0, 15.0, 15.0, 15.0);
 +
 +const vec4 delta   = vec4(1.0/XBR_SCALE, 1.0/XBR_SCALE, 1.0/XBR_SCALE, 1.0/XBR_SCALE);
@@ -1862,10 +2006,10 @@ index 0000000..4a97456
 +    return (df(a,b) + df(a,c) + df(d,e) + df(d,f) + 4.0*df(g,h));
 +}
 +
-+float c_df(vec3 c1, vec3 c2) 
++float c_df(vec4 c1, vec4 c2) 
 +{
-+      vec3 df = abs(c1 - c2);
-+      return df.r + df.g + df.b;
++      vec4 df = abs(c1 - c2);
++      return df.r + df.g + df.b + df.a;
 +}
 +
 +vec3 over(vec3 below,sampler2D art,ivec2 origin) {
@@ -1885,43 +2029,44 @@ index 0000000..4a97456
 +    ivec2 at=ivec2(gl_FragCoord.xy)/factor;
 +    vec2 fp=fract(gl_FragCoord.xy/float(factor));
 +
-+    if(part!=0) {
++    if(part==2)rgbw.a=48.0;
++    if(part==1) {
 +        vec4 own=texelFetch(source_plane,at,0);
 +        int code=int(own.a*255.0+0.5);
 +        if(code<192 || code>=208){result=vec4(own.rgb,1.0);return;}
 +    }
 +
-+    vec3 E=px_at(at);
-+    vec3 B=px_at(at+ivec2(0,-1));
-+    vec3 D=px_at(at+ivec2(-1,0));
-+    vec3 F=px_at(at+ivec2(1,0));
-+    vec3 H=px_at(at+ivec2(0,1));
++    vec4 E=px_at(at);
++    vec4 B=px_at(at+ivec2(0,-1));
++    vec4 D=px_at(at+ivec2(-1,0));
++    vec4 F=px_at(at+ivec2(1,0));
++    vec4 H=px_at(at+ivec2(0,1));
 +    // Every corner rule needs a vertical and a horizontal neighbor that differ.
 +    if((B==E && H==E) || (D==E && F==E)) {
-+        vec3 same=E;
++        vec3 same=E.rgb;
 +        if(portraits>0 && texelFetch(source_plane,at,0).a<0.5) {
 +            if(portraits>1)same=over(same,portrait1,portrait_at1);
 +            same=over(same,portrait0,portrait_at0);
 +        }
-+        result=vec4(same,1.0);
++        result=vec4(same,E.a);
 +        return;
 +    }
-+    vec3 A1=px_at(at+ivec2(-1,-2));
-+    vec3 B1=px_at(at+ivec2(0,-2));
-+    vec3 C1=px_at(at+ivec2(1,-2));
-+    vec3 A=px_at(at+ivec2(-1,-1));
-+    vec3 C=px_at(at+ivec2(1,-1));
-+    vec3 G=px_at(at+ivec2(-1,1));
-+    vec3 I=px_at(at+ivec2(1,1));
-+    vec3 G5=px_at(at+ivec2(-1,2));
-+    vec3 H5=px_at(at+ivec2(0,2));
-+    vec3 I5=px_at(at+ivec2(1,2));
-+    vec3 A0=px_at(at+ivec2(-2,-1));
-+    vec3 D0=px_at(at+ivec2(-2,0));
-+    vec3 G0=px_at(at+ivec2(-2,1));
-+    vec3 C4=px_at(at+ivec2(2,-1));
-+    vec3 F4=px_at(at+ivec2(2,0));
-+    vec3 I4=px_at(at+ivec2(2,1));
++    vec4 A1=px_at(at+ivec2(-1,-2));
++    vec4 B1=px_at(at+ivec2(0,-2));
++    vec4 C1=px_at(at+ivec2(1,-2));
++    vec4 A=px_at(at+ivec2(-1,-1));
++    vec4 C=px_at(at+ivec2(1,-1));
++    vec4 G=px_at(at+ivec2(-1,1));
++    vec4 I=px_at(at+ivec2(1,1));
++    vec4 G5=px_at(at+ivec2(-1,2));
++    vec4 H5=px_at(at+ivec2(0,2));
++    vec4 I5=px_at(at+ivec2(1,2));
++    vec4 A0=px_at(at+ivec2(-2,-1));
++    vec4 D0=px_at(at+ivec2(-2,0));
++    vec4 G0=px_at(at+ivec2(-2,1));
++    vec4 C4=px_at(at+ivec2(2,-1));
++    vec4 F4=px_at(at+ivec2(2,0));
++    vec4 I4=px_at(at+ivec2(2,1));
 +
 +    vec4 b  = vec4(dot(B ,rgbw), dot(D ,rgbw), dot(H ,rgbw), dot(F ,rgbw));
 +    vec4 c  = vec4(dot(C ,rgbw), dot(A ,rgbw), dot(G ,rgbw), dot(I ,rgbw));
@@ -1974,20 +2119,20 @@ index 0000000..4a97456
 +
 +    vec4 maximos = max(max(fx30, fx60), max(fx45, fx45i));
 +
-+    vec3 res1 = E;
++    vec4 res1 = E;
 +    res1 = mix(res1, mix(H, F, px.x), maximos.x);
 +    res1 = mix(res1, mix(B, D, px.z), maximos.z);
 +    
-+    vec3 res2 = E;
++    vec4 res2 = E;
 +    res2 = mix(res2, mix(F, B, px.y), maximos.y);
 +    res2 = mix(res2, mix(D, H, px.w), maximos.w);
 +    
-+    vec3 res = mix(res1, res2, step(c_df(E, res1), c_df(E, res2)));
++    vec4 res = mix(res1, res2, step(c_df(E, res1), c_df(E, res2)));
 +
 +    if(portraits>0 && texelFetch(source_plane,at,0).a<0.5) {
-+        if(portraits>1)res=over(res,portrait1,portrait_at1);
-+        res=over(res,portrait0,portrait_at0);
++        if(portraits>1)res.rgb=over(res.rgb,portrait1,portrait_at1);
++        res.rgb=over(res.rgb,portrait0,portrait_at0);
 +    }
-+    result=vec4(res,1.0);
++    result=res;
 +}
 +)GLSL";

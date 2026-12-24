@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 
 #include "game.h"
 #include "gba_ppu.h"
@@ -21,20 +23,69 @@ int previous_x = 0, previous_y = 0;
 std::uint32_t batch = 0;
 int shift = 0, sprites_before = 0, sprite_first = 0, sprite_last = 0;
 bool sorted = false;
+std::vector<Walker> recording, drawn, shown_cast;
+World draw_state;
+constexpr std::uint32_t kShadowCaller = 0x0803B191;  // draws the oval under people and animals
+constexpr int kGroundKey = 0x8000;
 
 bool wide() { return g_ws_active && shown.world; }
 
 int draw_world(std::uint32_t, int, ArmCpuState* cpu) {
     batch = 0;
     sprites_before = r8(r32(cpu->R[1] + 8));
+    if (!sorted) drawn.clear();
+    recording.clear();
+    draw_state = world();
     if (!sorted) sprite_first = sprite_last = 0;  // the shown frame still uses the previous range
     sorted = false;
     return 0;
 }
 
+// The arguments of the game routine that draws one figure: position, depth, parts and colors.
+// It gets every figure of the map and only then drops the ones outside the screen.
+void record(const ArmCpuState* cpu) {
+    static constexpr int size[12][2] = {{8, 8}, {16, 16}, {32, 32}, {64, 64}, {16, 8}, {32, 8},
+                                        {32, 16}, {64, 32}, {8, 16}, {8, 32}, {16, 32}, {32, 64}};
+    constexpr std::uint32_t kBankOf = 0x1BC, kBankSize = 0x84, kShown = 0x60;
+    const auto sp = cpu->R[13], frame = r32(sp + 4), palettes = r32(sp + 8), names = r32(sp + 16);
+    const int count = std::min<int>(r16(frame + 4), 30), key = int(r32(sp)), first_tile = int(r32(sp + 12));
+    const auto* art = rom(r32(frame));
+    if (!art || !draw_state || recording.size() >= 96) return;
+    Walker f;
+    f.id = names;
+    for (const auto& other : recording) f.id += other.id == f.id ? 0x10000000u : 0;
+    f.x = int(cpu->R[1]) + draw_state.camera_x;
+    f.y = int(cpu->R[2]) + draw_state.camera_y;
+    f.shadow = cpu->R[14] == kShadowCaller;
+    f.ground = key == kGroundKey;
+    f.foot = f.ground ? f.y : kGroundKey - key;
+    if (std::abs(f.foot - f.y) > 64) f.foot = f.y;
+    for (int i = 0; i < count; ++i) {
+        std::uint16_t a[3];
+        std::memcpy(a, art + i * 8, sizeof a);
+        const int kind = a[0] >> 14;
+        if (kind == 3) continue;
+        Walker::Part p;
+        p.x = (a[1] & 511) - (a[1] & 256 ? 512 : 0);
+        p.y = (a[0] & 255) - (a[0] & 128 ? 256 : 0);
+        p.w = size[kind * 4 + (a[1] >> 14)][0];
+        p.h = size[kind * 4 + (a[1] >> 14)][1];
+        p.flip_x = a[1] >> 12 & 1;
+        p.flip_y = a[1] >> 13 & 1;
+        p.tile = first_tile + (a[2] & 1023) & 1023;
+        const auto palette = r8(names + 4 + (a[2] >> 12));
+        if (palette >= 32) continue;
+        read(palettes + kBankOf + palette * kBankSize + kShown, p.colors, sizeof p.colors);
+        f.player |= palette == 0 && !f.shadow;
+        f.parts.push_back(p);
+    }
+    recording.push_back(std::move(f));
+}
+
 // The game culls sprites outside 240 px. This widens the accepted range to the window:
 // shifts X, widens the table used only for culling and undoes the shift in sort_words.
 int submit_sprites(std::uint32_t, int, ArmCpuState* cpu) {
+    record(cpu);
     shift = wide() ? shown.right + kSlack : 0;
     const int extra = wide() ? shown.left + shown.right + 2 * kSlack : 0;
     for (int i = 0; i < 12; ++i)
@@ -54,6 +105,7 @@ int sort_words(std::uint32_t, int, ArmCpuState* cpu) {
     }
     sprite_first = sprites_before;
     sprite_last = sprites_before + count;
+    drawn = recording;
     sorted = true;
     batch = 0;
     return 0;
@@ -130,6 +182,11 @@ void frame(const gbarecomp::ExtendedViewFrameInfo* info) {
     shown.right = extra - shown.left;
     shown.first_sprite = sprite_first;
     shown.last_sprite = sprite_last;
+    auto now = drawn;
+    for (auto& f : now)
+        for (const auto& was : shown_cast)
+            if (was.id == f.id && std::abs(was.x - f.x) <= 12 && std::abs(was.y - f.y) <= 12) f.dx = was.x - f.x, f.dy = was.y - f.y;
+    shown_cast = std::move(now);
 
     const bool on = extra > 0 && w;
     gba::g_ws_pillarbox = extra > 0 && (!w || w.width * 8 < 240 + extra);
@@ -169,6 +226,8 @@ Shown on_screen() {
     if (!g_ws_active) s.left = s.right = s.center = 0;
     return s;
 }
+
+const std::vector<Walker>& cast() { return shown_cast; }
 
 int native_left() { return g_ws_active ? shown.left : 0; }
 

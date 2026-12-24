@@ -37,6 +37,10 @@ constexpr std::uint8_t kMapSize[kMapCount][2] = {
     {30,20},{30,26},{30,20},{30,20},{30,20},{30,20},{30,20},{30,20},{30,20},{30,20},{30,20},{30,20}};
 }  // namespace
 
+const std::uint8_t* rom(std::uint32_t a) {
+    auto* bus = gbarecomp::active_bus();
+    return bus && bus->rom_ptr() && a >= 0x08000000u && a < 0x08FFFF00u ? bus->rom_ptr() + (a - 0x08000000u) : nullptr;
+}
 std::uint8_t r8(std::uint32_t a) { return load<std::uint8_t>(a); }
 std::uint16_t r16(std::uint32_t a) { return load<std::uint16_t>(a); }
 std::uint32_t r32(std::uint32_t a) { return load<std::uint32_t>(a); }
